@@ -1,0 +1,35 @@
+# Зависимости
+node_modules/
+
+# Файлы сессии Telegram
+session.txt
+*.session
+*.session-journal
+
+# Логи
+*.log
+logs/
+
+# Переменные окружения
+.env
+.env.local
+.env.production
+
+# Временные файлы
+tmp/
+temp/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Дополнительные исключения для Telegram бота
+*.json.bak
+*.js.bak
+config.backup.js
