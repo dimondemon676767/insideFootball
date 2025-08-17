@@ -1,10 +1,10 @@
 # Зависимости
-node_modules/
+# node_modules/
 
 # Файлы сессии Telegram
-session.txt
-*.session
-*.session-journal
+# session.txt
+# *.session
+# *.session-journal
 
 # Логи
 *.log
