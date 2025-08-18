@@ -945,6 +945,9 @@ function processLinksInText(text) {
         });
     }
     
+    // 🚀 НОВОЕ: Удаляем юзернеймы (@username)
+    processedText = processedText.replace(/@\w+/g, '');
+    
     // Дополнительно деактивируем автоссылки Telegram:
     // 1) заменяем точку внутри доменов на U+2024 (example.com -> example․com)
     processedText = processedText.replace(/([A-Za-z0-9\-])\.([A-Za-z0-9\-])/g, '$1\u2024$2');
@@ -1304,32 +1307,49 @@ function isAdContent(text) {
     
     const adPatterns = [
         // Рекламные слова
-        /\b(реклама|advertisement|sponsored|промо|promo)\b/gi,
+        /\b(реклама|advertisement|sponsored|промо|promo|рекламный|advertising|рекламная|рекламное|розыгрыш|конкурс|giveaway|contest)\b/gi,
         // Цены и скидки
-        /\b(скидка|discount|акция|sale|распродажа|%|руб|₽|$|€)\b/gi,
+        /\b(скидка|discount|акция|sale|распродажа|%|руб|₽|$|€|цена|price|стоимость|cost)\b/gi,
         // Призывы к действию
-        /\b(купить|buy|заказать|order|доставка|delivery)\b/gi,
+        /\b(купить|buy|заказать|order|доставка|delivery|приобрести|purchase|заказать|закажите|купите)\b/gi,
         // Специальные предложения
-        /\b(бесплатно|free|новинка|new|лучшая цена|best price)\b/gi,
+        /\b(бесплатно|free|новинка|new|лучшая цена|best price|специальное предложение|special offer|приз|призы|prize|prizes)\b/gi,
         // Контакты для заказа
-        /\b(звоните|call|пишите|write|whatsapp|telegram|viber)\b/gi,
+        /\b(звоните|call|пишите|write|whatsapp|telegram|viber|контакты|contacts|свяжитесь|связаться|напишите|написать)\b/gi,
         // Ограничения по времени
-        /\b(ограниченное время|limited time|только сегодня|today only)\b/gi
+        /\b(ограниченное время|limited time|только сегодня|today only|успейте|hurry up)\b/gi,
+        // Дополнительные рекламные слова
+        /\b(магазин|shop|store|товар|product|услуга|service|заказ|booking|запускаем|запуск|launch|launching)\b/gi,
+        // Ссылки на сайты
+        /\b(www\.|http|https|\.com|\.ru|\.org|\.net)\b/gi,
+        // Бренды и товары (часто используются в рекламе)
+        /\b(iphone|apple|samsung|xiaomi|huawei|nike|adidas|sony|lg|panasonic|canon|nikon)\b/gi,
+
     ];
     
     let adScore = 0;
-    adPatterns.forEach(pattern => {
+    const foundPatterns = [];
+    
+    adPatterns.forEach((pattern, index) => {
         const matches = text.match(pattern);
         if (matches) {
             adScore += matches.length;
+            foundPatterns.push({
+                pattern: index,
+                matches: matches,
+                count: matches.length
+            });
         }
     });
     
-    // Если найдено много рекламных элементов
-    const isAd = adScore >= 3;
+    // Если найдено много рекламных элементов (сбалансированная фильтрация)
+    const isAd = adScore >= 2;
     
     if (isAd) {
         console.log(`🚫 Обнаружен рекламный контент (оценка: ${adScore})`);
+        console.log(`🔍 Найденные паттерны:`, foundPatterns.map(p => 
+            `Паттерн ${p.pattern}: ${p.matches.join(', ')} (${p.count} шт)`
+        ).join(', '));
     }
     
     return isAd;
@@ -1370,12 +1390,12 @@ function modifyText(text) {
         modifiedText = modifiedText.replace(regex, replacement);
     }
     
-    // Добавляем хештеги к важным словам
+    // Добавляем точку к важным словам
     const hashtagWords = settings.HASHTAG_WORDS;
     for (const word of hashtagWords) {
         if (modifiedText.toLowerCase().includes(word.toLowerCase())) {
-            modifiedText += ` #${word}`;
-            break; // Добавляем только один хештег
+            modifiedText += '.';
+            break; // Добавляем только одну точку
         }
     }
     
@@ -1656,6 +1676,7 @@ bot.command('help', (ctx) => {
 /test_album_rewrite - Протестировать переформулировку альбомов
 /test_links - Протестировать обработку ссылок
 /test_telegram_links - Протестировать обработку Telegram ссылок
+/test_usernames - Протестировать обработку юзернеймов
 /debug_albums - Диагностика состояния альбомов
 
 🚀 Управление переформулировкой:
@@ -1674,6 +1695,11 @@ bot.command('help', (ctx) => {
 /set_filter_delay <секунды> - Установить задержку фильтрации
 /filter_status - Показать статус фильтрации
 /toggle_filter - Быстро включить/выключить фильтрацию
+/toggle_ad_filter - Включить/выключить фильтрацию рекламы
+/force_ad_filter_on - ПРИНУДИТЕЛЬНО включить фильтрацию рекламы
+/ad_filter_status - Показать статус фильтрации рекламы
+/test_ad_filter - Протестировать фильтрацию рекламы
+/test_text - Протестировать конкретный текст на рекламу
 /clear_processed - Очистить список обработанных сообщений
 
 📝 Информация:
@@ -1681,12 +1707,15 @@ bot.command('help', (ctx) => {
 /test_translate - Протестировать перевод
 /test_links - Протестировать обработку ссылок
 /test_telegram_links - Протестировать обработку Telegram ссылок
+/test_usernames - Протестировать обработку юзернеймов
 /stats - Показать статистику бота
 
 🌍 Бот автоматически:
 • Переводит текст с любого языка на русский
 • Переформулирует все пересылаемые сообщения
 • Обрабатывает ссылки (делает их обычным текстом)
+• Удаляет юзернеймы (@username)
+• Блокирует рекламные сообщения
 • Переключается между активными токенами при ошибках
 • Проверяет токены каждые ${settings.TOKEN_CHECK_INTERVAL} минут
 • Сохраняет эмодзи в начале текста
@@ -1752,6 +1781,67 @@ bot.command('test_telegram_links', async (ctx) => {
     ctx.reply(`✅ Тестирование Telegram ссылок завершено!`);
 });
 
+// Команда для тестирования обработки юзернеймов
+bot.command('test_usernames', async (ctx) => {
+    const testTexts = [
+        'Привет @username, как дела?',
+        'Свяжитесь с @support или @admin',
+        'Новость от @news_channel: важное событие',
+        'Смешанный текст: https://example.com и @user123',
+        'Текст без юзернеймов: обычная новость'
+    ];
+    
+    ctx.reply(`👤 Тестирую обработку юзернеймов...`);
+    
+    for (let i = 0; i < testTexts.length; i++) {
+        const originalText = testTexts[i];
+        try {
+            const processedText = processLinksInText(originalText);
+            const cleanedText = cleanContent(originalText);
+            
+            await ctx.reply(`📝 Тест ${i + 1}:\nОригинал: "${originalText}"\nОбработано: "${processedText}"\nОчищено: "${cleanedText}"`);
+            
+            // Пауза между тестами
+            await new Promise(resolve => setTimeout(resolve, 1000));
+        } catch (error) {
+            await ctx.reply(`❌ Ошибка в тесте ${i + 1}: ${error.message}`);
+        }
+    }
+    
+    ctx.reply(`✅ Тестирование юзернеймов завершено!`);
+});
+
+// Команда для тестирования обработки юзернеймов
+bot.command('test_usernames', async (ctx) => {
+    const testTexts = [
+        'Свяжитесь с @admin для получения информации',
+        'Наши контакты: @support @help @info',
+        'Важная новость от @news_channel',
+        'Реклама: @shop @store @sale купить сейчас!',
+        'Смешанный текст: @user и https://example.com'
+    ];
+    
+    ctx.reply(`👤 Тестирую обработку юзернеймов...`);
+    
+    for (let i = 0; i < testTexts.length; i++) {
+        const originalText = testTexts[i];
+        try {
+            const processedText = processLinksInText(originalText);
+            const cleanedText = cleanContent(originalText);
+            const isAd = isAdContent(originalText);
+            
+            await ctx.reply(`📝 Тест ${i + 1}:\nОригинал: "${originalText}"\nОбработано: "${processedText}"\nОчищено: "${cleanedText}"\nРеклама: ${isAd ? 'ДА' : 'НЕТ'}`);
+            
+            // Пауза между тестами
+            await new Promise(resolve => setTimeout(resolve, 1000));
+        } catch (error) {
+            await ctx.reply(`❌ Ошибка в тесте ${i + 1}: ${error.message}`);
+        }
+    }
+    
+    ctx.reply(`✅ Тестирование юзернеймов завершено!`);
+});
+
 // Команда для тестирования очистки контента от рекламы и ссылок
 bot.command('test_clean', async (ctx) => {
     try {
@@ -1773,6 +1863,142 @@ bot.command('test_clean', async (ctx) => {
     } catch (error) {
         console.error('❌ Ошибка тестирования очистки:', error);
         await ctx.reply('❌ Ошибка тестирования очистки');
+    }
+});
+
+// Команда для тестирования фильтрации рекламы
+bot.command('test_ad_filter', async (ctx) => {
+    try {
+        const testCases = [
+            {
+                name: "Очевидная реклама",
+                text: "🔥 СКИДКА 50%! Купить сейчас: https://shop.com Звоните: +1234567890"
+            },
+            {
+                name: "Скрытая реклама",
+                text: "Интересное предложение для вас. Лучшая цена на товары. Пишите в Telegram"
+            },
+            {
+                name: "Нормальная новость",
+                text: "Важная новость: забит гол в матче между командами"
+            },
+            {
+                name: "Реклама с ценами",
+                text: "Новый товар по цене 1000 руб. Доставка бесплатно. Заказать можно здесь"
+            }
+        ];
+        
+        let result = "🧪 Тестирование фильтрации рекламы:\n\n";
+        
+        for (const testCase of testCases) {
+            const isAd = isAdContent(testCase.text);
+            const status = isAd ? "🚫 БЛОКИРОВАНА" : "✅ ПРОЙДЕТ";
+            result += `📝 ${testCase.name}:\n"${testCase.text}"\n${status}\n\n`;
+        }
+        
+        await ctx.reply(result);
+    } catch (error) {
+        console.error('❌ Ошибка тестирования фильтрации рекламы:', error);
+        await ctx.reply('❌ Ошибка тестирования фильтрации рекламы');
+    }
+});
+
+// Команда для тестирования конкретного текста на рекламу
+bot.command('test_text', async (ctx) => {
+    const args = ctx.message.text.split(' ');
+    if (args.length < 2) {
+        ctx.reply('💡 Использование: /test_text <текст для проверки>');
+        return;
+    }
+    
+    const textToTest = args.slice(1).join(' ');
+    ctx.reply(`🧪 Тестирую текст: "${textToTest}"`);
+    
+    try {
+        const isAd = isAdContent(textToTest);
+        const status = isAd ? "🚫 БУДЕТ ЗАБЛОКИРОВАН" : "✅ ПРОЙДЕТ";
+        
+        let result = `📝 Результат проверки:\n`;
+        result += `Текст: "${textToTest}"\n`;
+        result += `Статус: ${status}\n`;
+        
+        if (isAd) {
+            result += `\n🔍 Детали:\n`;
+            result += `• Текст содержит рекламные элементы\n`;
+            result += `• Сообщение будет заблокировано\n`;
+        } else {
+            result += `\n✅ Текст не содержит рекламных элементов`;
+        }
+        
+        await ctx.reply(result);
+    } catch (error) {
+        console.error('❌ Ошибка тестирования текста:', error);
+        await ctx.reply('❌ Ошибка тестирования текста');
+    }
+});
+
+// Команда для тестирования конкретного рекламного текста
+bot.command('test_contest', async (ctx) => {
+    const testText = `🔥 ЗАПУСКАЕМ МОЩНЫЙ РОЗЫГРЫШ С IPHONE!
+
+Всего будет 5 призов:
+
+🥇 — Apple iPhone 16 Pro
+🥈 — Бесплатно`;
+    
+    ctx.reply(`🧪 Тестирую розыгрыш: "${testText}"`);
+    
+    try {
+        const isAd = isAdContent(testText);
+        const status = isAd ? "🚫 БУДЕТ ЗАБЛОКИРОВАН" : "✅ ПРОЙДЕТ";
+        
+        let result = `📝 Результат проверки розыгрыша:\n`;
+        result += `Текст: "${testText}"\n`;
+        result += `Статус: ${status}\n`;
+        
+        if (isAd) {
+            result += `\n🔍 Детали:\n`;
+            result += `• Текст содержит рекламные элементы\n`;
+            result += `• Сообщение будет заблокировано\n`;
+        } else {
+            result += `\n✅ Текст не содержит рекламных элементов`;
+        }
+        
+        await ctx.reply(result);
+    } catch (error) {
+        console.error('❌ Ошибка тестирования розыгрыша:', error);
+        await ctx.reply('❌ Ошибка тестирования розыгрыша');
+    }
+});
+
+// Команда для тестирования нормальных новостей
+bot.command('test_news', async (ctx) => {
+    const testText = `📊🇪🇸⚽️ Статистика выступлений Месси и Суареса за «Барселону» и «Интер Майами»
+
+МОЙ ФУТБОЛ ✅`;
+    
+    ctx.reply(`🧪 Тестирую новость: "${testText}"`);
+    
+    try {
+        const isAd = isAdContent(testText);
+        const status = isAd ? "🚫 БУДЕТ ЗАБЛОКИРОВАН" : "✅ ПРОЙДЕТ";
+        
+        let result = `📝 Результат проверки новости:\n`;
+        result += `Текст: "${testText}"\n`;
+        result += `Статус: ${status}\n`;
+        
+        if (isAd) {
+            result += `\n🔍 Детали:\n`;
+            result += `• Текст содержит рекламные элементы\n`;
+            result += `• Сообщение будет заблокировано\n`;
+        } else {
+            result += `\n✅ Текст не содержит рекламных элементов`;
+        }
+        
+        await ctx.reply(result);
+    } catch (error) {
+        console.error('❌ Ошибка тестирования новости:', error);
+        await ctx.reply('❌ Ошибка тестирования новости');
     }
 });
 
@@ -1824,6 +2050,54 @@ bot.command('toggle_filter', (ctx) => {
         ctx.reply(`🔓 Фильтрация ОТКЛЮЧЕНА: обрабатываются все сообщения`);
         console.log(`🔓 Фильтрация отключена: обрабатываются все сообщения`);
     }
+});
+
+// Команда для включения/выключения фильтрации рекламы
+bot.command('toggle_ad_filter', (ctx) => {
+    // Создаем глобальную переменную для управления фильтрацией рекламы
+    if (typeof global.AD_FILTER_ENABLED === 'undefined') {
+        global.AD_FILTER_ENABLED = true; // По умолчанию включена
+    }
+    
+    global.AD_FILTER_ENABLED = !global.AD_FILTER_ENABLED;
+    const status = global.AD_FILTER_ENABLED ? 'ВКЛЮЧЕНА' : 'ОТКЛЮЧЕНА';
+    
+    ctx.reply(`🚫 Фильтрация рекламы: ${status}`);
+    console.log(`🚫 Фильтрация рекламы: ${status}`);
+});
+
+// Команда для принудительного включения фильтрации рекламы
+bot.command('force_ad_filter_on', (ctx) => {
+    global.AD_FILTER_ENABLED = true;
+    ctx.reply(`🚫 Фильтрация рекламы ПРИНУДИТЕЛЬНО ВКЛЮЧЕНА`);
+    console.log(`🚫 Фильтрация рекламы принудительно включена`);
+});
+
+// Команда для показа статуса фильтрации рекламы
+bot.command('ad_filter_status', (ctx) => {
+    if (typeof global.AD_FILTER_ENABLED === 'undefined') {
+        global.AD_FILTER_ENABLED = true; // По умолчанию включена
+    }
+    
+    const status = global.AD_FILTER_ENABLED ? 'ВКЛЮЧЕНА' : 'ОТКЛЮЧЕНА';
+    const icon = global.AD_FILTER_ENABLED ? '🚫' : '🔓';
+    
+    let statusText = `${icon} Статус фильтрации рекламы: ${status}\n\n`;
+    
+    if (global.AD_FILTER_ENABLED) {
+        statusText += `✅ Рекламные сообщения будут заблокированы\n`;
+        statusText += `🔍 Проверяются следующие паттерны:\n`;
+        statusText += `• Рекламные слова (реклама, sponsored, промо)\n`;
+        statusText += `• Цены и скидки (скидка, цена, %)\n`;
+        statusText += `• Призывы к действию (купить, заказать)\n`;
+        statusText += `• Контакты (звоните, пишите, whatsapp)\n`;
+        statusText += `• Ссылки на сайты (www., http, .com)\n\n`;
+        statusText += `📊 Порог срабатывания: 2+ совпадения (сбалансированная фильтрация)`;
+    } else {
+        statusText += `⚠️ Рекламные сообщения будут проходить без фильтрации`;
+    }
+    
+    ctx.reply(statusText);
 });
 
 // Команда для очистки обработанных сообщений
@@ -2360,6 +2634,16 @@ bot.on('channel_post', async (ctx) => {
         // Подпись для альбома НЕ обрабатываем здесь - перевод будет в целевом канале
         const originalCaption = post.caption || '';
         
+        // 🚀 ПРОВЕРЯЕМ РЕКЛАМУ В АЛЬБОМЕ
+        if (originalCaption && originalCaption.trim() !== '') {
+            // 🚀 ИСПРАВЛЯЕМ: Проверяем на рекламу ДО очистки текста
+            if (global.AD_FILTER_ENABLED !== false && isAdContent(originalCaption)) {
+                console.log(`🚫 РЕКЛАМА В АЛЬБОМЕ БЛОКИРОВАНА! Альбом ${groupId} не будет переслан`);
+                console.log(`📝 Рекламный текст альбома: "${originalCaption.substring(0, 100)}..."`);
+                return; // Полностью блокируем альбом
+            }
+        }
+        
         // 🚀 УЛУЧШАЕМ: Сохраняем ОРИГИНАЛЬНЫЙ текст альбома в буфере для каждой группы
         if (!albumTextBuffer[groupId]) {
             albumTextBuffer[groupId] = '';
@@ -2457,20 +2741,15 @@ bot.on('channel_post', async (ctx) => {
             let cleanedText = originalText;
             
             if (originalText && originalText.trim() !== '') {
+                // 🚀 ИСПРАВЛЯЕМ: Проверяем на рекламу ДО очистки текста
+                if (global.AD_FILTER_ENABLED !== false && isAdContent(originalText)) {
+                    console.log(`🚫 РЕКЛАМА БЛОКИРОВАНА! Сообщение ${post.message_id} не будет переслано`);
+                    console.log(`📝 Рекламный текст: "${originalText.substring(0, 100)}..."`);
+                    return; // Полностью блокируем сообщение
+                }
+                
+                // Очищаем контент от рекламы и ссылок (после проверки)
                 cleanedText = cleanContent(originalText);
-                
-                // Проверяем на рекламу
-                if (isAdContent(cleanedText)) {
-                    console.log(`🚫 Рекламный контент в сообщении ${post.message_id}, очищаем...`);
-                    // Дополнительная очистка для рекламного контента
-                    cleanedText = cleanedText.replace(/\b(реклама|advertisement|sponsored|промо|promo)\b/gi, '');
-                }
-                
-                // Если после очистки текст стал слишком коротким, используем оригинал
-                if (cleanedText.length < 10 && originalText.length > 20) {
-                    console.log(`⚠️ После очистки текст стал слишком коротким, используем оригинал`);
-                    cleanedText = originalText;
-                }
             }
             
             const hasCustomEmoji = Array.isArray(post.entities) && post.entities.some(e => e.type === 'custom_emoji');
@@ -2504,9 +2783,13 @@ bot.launch().catch(error => {
     }
 });
 
+// Инициализация глобальных переменных
+global.AD_FILTER_ENABLED = true; // Фильтрация рекламы включена по умолчанию
+
 console.log('✅ Bot API запущен...');
 console.log(`🕐 Время запуска: ${new Date(botStartTime).toLocaleString()}`);
 console.log(`📡 Исходный канал: ${SOURCE_CHAT_ID} (новости)`);
+console.log(`🚫 Фильтрация рекламы: ${global.AD_FILTER_ENABLED ? 'ВКЛЮЧЕНА' : 'ОТКЛЮЧЕНА'}`);
 console.log(`🎯 Целевой канал: ${TARGET_CHAT_ID} (перевод и изменение текста)`);
 console.log(`📥 Каналы-источники: ${SOURCE_CHANNELS.join(', ')}`);
 console.log(`🔄 Схема: ${SOURCE_CHANNELS.length} каналов → NEWS_CHANNEL_ID → TEST_CHANNEL_ID (с AI обработкой)`);
