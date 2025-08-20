@@ -1,35 +1,70 @@
-# Зависимости
-# node_modules/
+# Dependencies
+# node_modules/ - УБРАНО для отправки в GitHub
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
 
-# Файлы сессии Telegram
-# session.txt
-# *.session
-# *.session-journal
+# Runtime data
+pids
+*.pid
+*.seed
+*.pid.lock
 
-# Логи
-*.log
-logs/
+# Coverage directory used by tools like istanbul
+coverage/
 
-# Переменные окружения
+# nyc test coverage
+.nyc_output
+
+# Grunt intermediate storage
+.grunt
+
+# Bower dependency directory
+bower_components
+
+# node-waf configuration
+.lock-wscript
+
+# Compiled binary addons
+build/Release
+
+# Dependency directories
+jspm_packages/
+
+# Optional npm cache directory
+.npm
+
+# Optional REPL history
+.node_repl_history
+
+# Output of 'npm pack'
+*.tgz
+
+# Yarn Integrity file
+.yarn-integrity
+
+# dotenv environment variables file
 .env
-.env.local
-.env.production
 
-# Временные файлы
-tmp/
-temp/
-
-# IDE
+# IDE files
 .vscode/
 .idea/
 *.swp
 *.swo
 
-# OS
+# OS generated files
 .DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
 Thumbs.db
 
-# Дополнительные исключения для Telegram бота
-*.json.bak
-*.js.bak
-config.backup.js
+# Logs
+logs
+*.log
+
+# Temporary files
+*.tmp
+*.temp

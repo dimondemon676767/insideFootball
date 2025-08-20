@@ -233,8 +233,17 @@ if (tokens.length === 0) {
 function processText(text) {
     if (!text) return '';
     
+    // 🏷️ ПРОВЕРЯЕМ И ЗАМЕНЯЕМ ХЕШТЕГИ НА ТОЧКИ
+    let processedText = text;
+    const hashtags = text.match(/#\w+/g) || [];
+    if (hashtags.length > 0) {
+        console.log(`🏷️ Найдены кликабельные хештеги: [${hashtags.join(', ')}]`);
+        processedText = text.replace(/#\w+/g, '.');
+        console.log(`🏷️ Хештеги заменены на точки`);
+    }
+    
     // Очищаем контент от рекламы и ссылок
-    let cleanedText = cleanContent(text);
+    let cleanedText = cleanContent(processedText);
     
     // Проверяем на рекламу
     if (isAdContent(cleanedText)) {
@@ -297,18 +306,37 @@ async function translateWholeTextToRussian(text) {
         }
     }
 
-    // Фолбэк на Google Translate
-    console.log('🔄 AI переводчик недоступен, переключаемся на Google Translate...');
+    // Фолбэк на Google Translate - ПЕРВАЯ ПОПЫТКА
+    console.log('🔄 AI переводчик недоступен, переключаемся на Google Translate (попытка 1/2)...');
     try {
         const result = await translateWithGoogleTranslate(text, [], false);
         if (result && result !== text) {
+            console.log('✅ Google Translate успешно перевел текст (попытка 1)');
             return result;
         } else {
-            console.log('⚠️ Google Translate не смог качественно перевести, возвращаем оригинал');
+            console.log('⚠️ Google Translate не смог качественно перевести (попытка 1), пробуем еще раз...');
+        }
+    } catch (error) {
+        console.log('⚠️ Google Translate недоступен (попытка 1), пробуем еще раз...');
+        console.error('❌ Ошибка Google Translate (попытка 1):', error.message);
+    }
+    
+    // ВТОРАЯ ПОПЫТКА Google Translate
+    console.log('🔄 Повторная попытка Google Translate (попытка 2/2)...');
+    try {
+        // Небольшая задержка перед повторной попыткой
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        
+        const result = await translateWithGoogleTranslate(text, [], false);
+        if (result && result !== text) {
+            console.log('✅ Google Translate успешно перевел текст (попытка 2)');
+            return result;
+        } else {
+            console.log('⚠️ Google Translate не смог качественно перевести (попытка 2), возвращаем оригинал');
             return text;
         }
     } catch (error) {
-        console.error('❌ Ошибка Google Translate:', error.message);
+        console.error('❌ Ошибка Google Translate (попытка 2):', error.message);
         return text; // Возвращаем оригинальный текст при ошибке
     }
 }
@@ -355,27 +383,53 @@ async function translateForeignWords(text) {
         
         let translatedText = text;
         
-        // Сначала пробуем Google Translate (основной переводчик)
-        console.log('🌐 Используем Google Translate как основной переводчик');
+        // Сначала пробуем Google Translate (основной переводчик) - ПЕРВАЯ ПОПЫТКА
+        console.log('🌐 Используем Google Translate как основной переводчик (попытка 1/2)');
         console.log(`📝 Исходный текст: "${text.substring(0, 100)}..."`);
         console.log(`📏 Длина текста: ${text.length} символов`);
         
+        let googleTranslateSuccess = false;
+        
         try {
             translatedText = await translateWithGoogleTranslate(text, wordsToTranslate, hasUkrainian);
-            console.log(`🔄 Результат Google Translate:`, translatedText ? 'успех' : 'неудача');
+            console.log(`🔄 Результат Google Translate (попытка 1):`, translatedText ? 'успех' : 'неудача');
             
             if (translatedText && translatedText !== text) {
-                console.log(`✅ Google Translate успешно перевел текст`);
+                console.log(`✅ Google Translate успешно перевел текст (попытка 1)`);
                 console.log(`📝 Переведенный текст: "${translatedText.substring(0, 100)}..."`);
                 return translatedText;
             } else if (translatedText === null) {
-                console.log('⚠️ Google Translate вернул некачественный перевод, переключаемся на AI...');
+                console.log('⚠️ Google Translate вернул некачественный перевод (попытка 1), пробуем еще раз...');
             } else {
-                console.log('⚠️ Google Translate не изменил текст, переключаемся на AI...');
+                console.log('⚠️ Google Translate не изменил текст (попытка 1), пробуем еще раз...');
             }
         } catch (error) {
-            console.log('⚠️ Google Translate недоступен, переключаемся на AI...');
-            console.error('❌ Ошибка Google Translate:', error.message);
+            console.log('⚠️ Google Translate недоступен (попытка 1), пробуем еще раз...');
+            console.error('❌ Ошибка Google Translate (попытка 1):', error.message);
+        }
+        
+        // ВТОРАЯ ПОПЫТКА Google Translate
+        console.log('🌐 Повторная попытка Google Translate (попытка 2/2)');
+        
+        try {
+            // Небольшая задержка перед повторной попыткой
+            await new Promise(resolve => setTimeout(resolve, 1000));
+            
+            translatedText = await translateWithGoogleTranslate(text, wordsToTranslate, hasUkrainian);
+            console.log(`🔄 Результат Google Translate (попытка 2):`, translatedText ? 'успех' : 'неудача');
+            
+            if (translatedText && translatedText !== text) {
+                console.log(`✅ Google Translate успешно перевел текст (попытка 2)`);
+                console.log(`📝 Переведенный текст: "${translatedText.substring(0, 100)}..."`);
+                return translatedText;
+            } else if (translatedText === null) {
+                console.log('⚠️ Google Translate вернул некачественный перевод (попытка 2), переключаемся на AI...');
+            } else {
+                console.log('⚠️ Google Translate не изменил текст (попытка 2), переключаемся на AI...');
+            }
+        } catch (error) {
+            console.log('⚠️ Google Translate недоступен (попытка 2), переключаемся на AI...');
+            console.error('❌ Ошибка Google Translate (попытка 2):', error.message);
         }
         
         // Если Google Translate не сработал, пробуем AI (резервный переводчик)
@@ -1274,6 +1328,9 @@ function cleanContent(text) {
     // Используем Unicode escape для символа U+2024
     cleanedText = cleanedText.replace(/t\u2024me\/[^\s]+/gi, '');
     
+    // 🏷️ ЗАМЕНЯЕМ ХЕШТЕГИ НА ТОЧКУ
+    cleanedText = cleanedText.replace(/#\w+/g, '.');
+    
     // Удаляем рекламные слова и фразы
     const adWords = [
         'реклама', 'advertisement', 'sponsored', 'промо', 'promo',
@@ -1295,7 +1352,7 @@ function cleanContent(text) {
     // Удаляем пустые строки
     cleanedText = cleanedText.replace(/\n\s*\n/g, '\n');
     
-    console.log(`🧹 Контент очищен от рекламы и ссылок`);
+    console.log(`🧹 Контент очищен от рекламы и ссылок (хештеги сохранены)`);
     console.log(`📏 Было: ${text.length} символов, стало: ${cleanedText.length} символов`);
     
     return cleanedText;
@@ -1305,33 +1362,58 @@ function cleanContent(text) {
 function isAdContent(text) {
     if (!text) return false;
     
+    // Проверяем настройку фильтрации хештегов
+    if (typeof global.HASHTAG_FILTER_ENABLED === 'undefined') {
+        global.HASHTAG_FILTER_ENABLED = false; // По умолчанию отключена
+    }
+    
     const adPatterns = [
-        // Рекламные слова
-        /\b(реклама|advertisement|sponsored|промо|promo|рекламный|advertising|рекламная|рекламное|розыгрыш|конкурс|giveaway|contest)\b/gi,
-        // Цены и скидки
-        /\b(скидка|discount|акция|sale|распродажа|%|руб|₽|$|€|цена|price|стоимость|cost)\b/gi,
-        // Призывы к действию
-        /\b(купить|buy|заказать|order|доставка|delivery|приобрести|purchase|заказать|закажите|купите)\b/gi,
-        // Специальные предложения
-        /\b(бесплатно|free|новинка|new|лучшая цена|best price|специальное предложение|special offer|приз|призы|prize|prizes)\b/gi,
-        // Контакты для заказа
+        // 🎯 ОСНОВНЫЕ РЕКЛАМНЫЕ СЛОВА (блокируем всегда)
+        /\b(реклама|advertisement|sponsored|промо|promo|рекламный|advertising|рекламная|рекламное)\b/gi,
+        
+        // 🎰 РОЗЫГРЫШИ И КОНКУРСЫ (блокируем всегда)
+        /(розыгрыш|конкурс|giveaway|contest|приз|призы|prize|prizes|лотерея|lottery)/gi,
+        
+        // 📱 ПРИЗЫВЫ К ПОДПИСКЕ (блокируем всегда)
+        /(подписывайтесь|subscribe|подпишитесь|подпишись|follow|следите|follow us|присоединяйтесь|join|подписка|subscription)/gi,
+        
+        // 🎲 СТАВКИ И АЗАРТНЫЕ ИГРЫ (блокируем всегда)
+        /\b(ставки|ставка|bet|betting|казино|casino|играть|play|выигрыш|win|выиграть|winning|выигрывайте)\b/gi,
+        
+        // 💰 ЯВНЫЕ ПРИЗЫВЫ К ПОКУПКЕ (блокируем всегда)
+        /\b(купить|buy|заказать|order|приобрести|purchase|закажите|купите|покупайте|buy now)\b/gi,
+        
+        // 🏪 МАГАЗИНЫ И ТОВАРЫ (блокируем всегда)
+        /\b(магазин|shop|store|товар|product|услуга|service|заказ|booking)\b/gi,
+        
+        // 📞 КОНТАКТЫ ДЛЯ ЗАКАЗА (блокируем всегда)
         /\b(звоните|call|пишите|write|whatsapp|telegram|viber|контакты|contacts|свяжитесь|связаться|напишите|написать)\b/gi,
-        // Ограничения по времени
-        /\b(ограниченное время|limited time|только сегодня|today only|успейте|hurry up)\b/gi,
-        // Дополнительные рекламные слова
-        /\b(магазин|shop|store|товар|product|услуга|service|заказ|booking|запускаем|запуск|launch|launching)\b/gi,
-        // Ссылки на сайты
+        
+        // 🌐 СОЦИАЛЬНЫЕ СЕТИ (блокируем всегда)
+        /\b(instagram|facebook|vk|youtube|tiktok|twitter|x\.com)\b/gi,
+        
+        // 📧 EMAIL АДРЕСА (блокируем всегда)
+        /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g,
+        
+        // 📱 ТЕЛЕФОНЫ (блокируем всегда)
+        /\+?[\d\s\-\(\)]{10,}/g,
+        
+        // 🔗 ССЫЛКИ НА САЙТЫ (блокируем всегда)
         /\b(www\.|http|https|\.com|\.ru|\.org|\.net)\b/gi,
-        // Бренды и товары (часто используются в рекламе)
-        /\b(iphone|apple|samsung|xiaomi|huawei|nike|adidas|sony|lg|panasonic|canon|nikon)\b/gi,
-
+        
+        // 🏷️ РЕКЛАМНЫЕ ХЕШТЕГИ (блокируем всегда)
+        /#(реклама|розыгрыш|конкурс|подпишись|ставки|купить|заказать|магазин|shop|sale|contest|giveaway|prize|win)/gi
     ];
     
     let adScore = 0;
     const foundPatterns = [];
     
+    // Хештеги уже заменены на точки в cleanContent, поэтому проверяем весь текст
+    let textToCheck = text;
+    console.log(`🏷️ Хештеги заменены на точки, проверяю весь текст`);
+    
     adPatterns.forEach((pattern, index) => {
-        const matches = text.match(pattern);
+        const matches = textToCheck.match(pattern);
         if (matches) {
             adScore += matches.length;
             foundPatterns.push({
@@ -1342,14 +1424,17 @@ function isAdContent(text) {
         }
     });
     
-    // Если найдено много рекламных элементов (сбалансированная фильтрация)
-    const isAd = adScore >= 2;
+    // 🚀 СНИЖАЕМ ПОРОГ СРАБАТЫВАНИЯ С 2 ДО 1 ДЛЯ БОЛЕЕ СТРОГОЙ ФИЛЬТРАЦИИ
+    const isAd = adScore >= 1;
     
     if (isAd) {
         console.log(`🚫 Обнаружен рекламный контент (оценка: ${adScore})`);
         console.log(`🔍 Найденные паттерны:`, foundPatterns.map(p => 
             `Паттерн ${p.pattern}: ${p.matches.join(', ')} (${p.count} шт)`
         ).join(', '));
+        if (!global.HASHTAG_FILTER_ENABLED) {
+            console.log(`🏷️ Хештеги были исключены из проверки`);
+        }
     }
     
     return isAd;
@@ -1430,32 +1515,41 @@ async function processTextCompletely(text) {
     
     console.log(`📝 Обрабатываем текст: "${text.substring(0, 100)}..."`);
     
+    // 🏷️ ПРОВЕРЯЕМ И ЗАМЕНЯЕМ ХЕШТЕГИ НА ТОЧКИ (ПЕРВЫМ ДЕЛОМ)
+    let processedText = text;
+    const hashtags = text.match(/#\w+/g) || [];
+    if (hashtags.length > 0) {
+        console.log(`🏷️ Найдены кликабельные хештеги: [${hashtags.join(', ')}]`);
+        processedText = text.replace(/#\w+/g, '.');
+        console.log(`🏷️ Хештеги заменены на точки в processTextCompletely`);
+    }
+    
     // Проверяем на украинский язык
     const ukrainianRegex = /[іїєґ]/gi;
-    if (ukrainianRegex.test(text)) {
+    if (ukrainianRegex.test(processedText)) {
         console.log(`🇺🇦 Обнаружен украинский текст в processTextCompletely!`);
     }
     
     // Проверяем на другие иностранные языки
-    const hasForeignChars = /[a-zA-Z\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af\u0600-\u06ff\u0590-\u05ff]/.test(text);
+    const hasForeignChars = /[a-zA-Z\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af\u0600-\u06ff\u0590-\u05ff]/.test(processedText);
     if (hasForeignChars) {
         console.log(`🌍 Обнаружен иностранный текст!`);
     }
     
     // 1. Сохраняем эмодзи
-    const { text: textWithoutEmojis, emojis } = preserveEmojis(text);
+    const { text: textWithoutEmojis, emojis } = preserveEmojis(processedText);
     
     // 2. Обрабатываем ссылки (если включено) - ДО изменения текста
-    let processedText = text; // Используем ОРИГИНАЛЬНЫЙ текст, а не textWithoutEmojis
+    let linkProcessedText = processedText; // Используем текст с замененными хештегами
     if (settings.ENABLE_LINK_PROCESSING) {
-        processedText = processLinksInText(processedText); // Используем новую функцию для обработки ссылок
-        console.log(`🔗 Обработка ссылок применена к исходному тексту`);
+        linkProcessedText = processLinksInText(linkProcessedText); // Используем новую функцию для обработки ссылок
+        console.log(`🔗 Обработка ссылок применена к тексту с замененными хештегами`);
     }
     
     // 3. Изменяем текст (если включено)
-    let modifiedText = processedText;
+    let modifiedText = linkProcessedText;
     if (ENABLE_TEXT_MODIFICATION) {
-        modifiedText = modifyText(processedText);
+        modifiedText = modifyText(linkProcessedText);
     }
     
     // 4. Переводим иностранные слова (если включено)
@@ -1696,9 +1790,14 @@ bot.command('help', (ctx) => {
 /filter_status - Показать статус фильтрации
 /toggle_filter - Быстро включить/выключить фильтрацию
 /toggle_ad_filter - Включить/выключить фильтрацию рекламы
+/toggle_hashtag_filter - Включить/выключить фильтрацию хештегов
 /force_ad_filter_on - ПРИНУДИТЕЛЬНО включить фильтрацию рекламы
 /ad_filter_status - Показать статус фильтрации рекламы
+/hashtag_filter_status - Показать статус фильтрации хештегов
 /test_ad_filter - Протестировать фильтрацию рекламы
+/test_hashtags - Протестировать обработку хештегов
+/test_football_hashtags - Протестировать футбольные хештеги (#игрок, #игра)
+/test_hashtag_replacement - Протестировать замену хештегов на точки
 /test_text - Протестировать конкретный текст на рекламу
 /clear_processed - Очистить список обработанных сообщений
 
@@ -2002,6 +2101,256 @@ bot.command('test_news', async (ctx) => {
     }
 });
 
+// Команда для тестирования хештегов
+bot.command('test_hashtags', async (ctx) => {
+    const testCases = [
+        {
+            name: "Обычные хештеги",
+            text: "Новость о футболе #футбол #спорт #новости"
+        },
+        {
+            name: "Хештеги с рекламными словами",
+            text: "Важная новость #скидка #акция #распродажа"
+        },
+        {
+            name: "Смешанные хештеги",
+            text: "Интересная информация #новости #купить #футбол"
+        },
+        {
+            name: "Хештеги с брендами",
+            text: "Обзор #iphone #apple #технологии"
+        },
+        {
+            name: "Нормальные хештеги",
+            text: "Спортивные новости #спорт #футбол #чемпионат"
+        },
+        {
+            name: "Футбольные хештеги",
+            text: "Матч завершен #игрок #игра #футбол #гол"
+        },
+        {
+            name: "Спортивные хештеги",
+            text: "Отличная игра! #игра #игрок #команда #победа"
+        }
+    ];
+    
+    ctx.reply(`🏷️ Тестирую обработку хештегов...`);
+    
+    for (let i = 0; i < testCases.length; i++) {
+        const testCase = testCases[i];
+        const originalText = testCase.text;
+        
+        try {
+            // Проверяем как работает фильтрация
+            const isAd = isAdContent(originalText);
+            const cleanedText = cleanContent(originalText);
+            const processedText = processTextCompletely(originalText);
+            
+            let result = `📝 Тест ${i + 1} (${testCase.name}):\n`;
+            result += `Оригинал: "${originalText}"\n`;
+            result += `Очищенный: "${cleanedText}"\n`;
+            result += `Обработанный: "${processedText}"\n`;
+            result += `Реклама: ${isAd ? '🚫 ДА' : '✅ НЕТ'}\n`;
+            
+            // Проверяем сохранение хештегов
+            const originalHashtags = (originalText.match(/#\w+/g) || []);
+            const processedHashtags = (processedText.match(/#\w+/g) || []);
+            const cleanedHashtags = (cleanedText.match(/#\w+/g) || []);
+            
+            result += `Хештеги оригинал: [${originalHashtags.join(', ')}]\n`;
+            result += `Хештеги очищенные: [${cleanedHashtags.join(', ')}]\n`;
+            result += `Хештеги обработанные: [${processedHashtags.join(', ')}]\n`;
+            
+            await ctx.reply(result);
+            
+            // Пауза между тестами
+            await new Promise(resolve => setTimeout(resolve, 1000));
+        } catch (error) {
+            await ctx.reply(`❌ Ошибка в тесте ${i + 1}: ${error.message}`);
+        }
+    }
+    
+    ctx.reply(`✅ Тестирование хештегов завершено!`);
+});
+
+// Команда для тестирования футбольных хештегов
+bot.command('test_football_hashtags', async (ctx) => {
+    const footballTestCases = [
+        {
+            name: "Базовые футбольные хештеги",
+            text: "Матч завершен #игрок #игра #футбол"
+        },
+        {
+            name: "Игровые хештеги",
+            text: "Отличная игра! #игра #игрок #команда"
+        },
+        {
+            name: "Спортивные хештеги",
+            text: "Гол забит! #гол #игрок #игра #победа"
+        },
+        {
+            name: "Смешанные футбольные хештеги",
+            text: "Важная игра #игра #игрок #футбол #чемпионат"
+        },
+        {
+            name: "Футбольные хештеги с рекламой",
+            text: "Купить билеты на игру #игра #игрок #купить #билеты"
+        }
+    ];
+    
+    ctx.reply(`⚽ Тестирую футбольные хештеги...`);
+    
+    for (let i = 0; i < footballTestCases.length; i++) {
+        const testCase = footballTestCases[i];
+        const originalText = testCase.text;
+        
+        try {
+            // Проверяем как работает фильтрация
+            const isAd = isAdContent(originalText);
+            const cleanedText = cleanContent(originalText);
+            const processedText = await processTextCompletely(originalText);
+            
+            let result = `⚽ Тест ${i + 1} (${testCase.name}):\n`;
+            result += `📝 Оригинал: "${originalText}"\n`;
+            result += `🧹 Очищенный: "${cleanedText}"\n`;
+            result += `✨ Обработанный: "${processedText}"\n`;
+            result += `🚫 Реклама: ${isAd ? 'ДА' : 'НЕТ'}\n`;
+            
+            // Проверяем сохранение хештегов
+            const originalHashtags = (originalText.match(/#\w+/g) || []);
+            const processedHashtags = (processedText.match(/#\w+/g) || []);
+            const cleanedHashtags = (cleanedText.match(/#\w+/g) || []);
+            
+            result += `🏷️ Хештеги оригинал: [${originalHashtags.join(', ')}]\n`;
+            result += `🏷️ Хештеги очищенные: [${cleanedHashtags.join(', ')}]\n`;
+            result += `🏷️ Хештеги обработанные: [${processedHashtags.join(', ')}]\n`;
+            
+            // Проверяем конкретно #игрок и #игра
+            const hasPlayer = originalHashtags.includes('#игрок');
+            const hasGame = originalHashtags.includes('#игра');
+            const hasPlayerProcessed = processedHashtags.includes('#игрок');
+            const hasGameProcessed = processedHashtags.includes('#игра');
+            
+            result += `👤 #игрок: ${hasPlayer ? 'ЕСТЬ' : 'НЕТ'} → ${hasPlayerProcessed ? 'СОХРАНЕН' : 'ПОТЕРЯН'}\n`;
+            result += `🎮 #игра: ${hasGame ? 'ЕСТЬ' : 'НЕТ'} → ${hasGameProcessed ? 'СОХРАНЕН' : 'ПОТЕРЯН'}\n`;
+            
+            await ctx.reply(result);
+            
+            // Пауза между тестами
+            await new Promise(resolve => setTimeout(resolve, 1000));
+        } catch (error) {
+            await ctx.reply(`❌ Ошибка в тесте ${i + 1}: ${error.message}`);
+        }
+    }
+    
+    ctx.reply(`✅ Тестирование футбольных хештегов завершено!`);
+});
+
+// Команда для проверки замены хештегов на точки
+bot.command('check_hashtags', async (ctx) => {
+    const testText = "Матч завершен! Отличная игра #игрок #игра #футбол #гол";
+    
+    ctx.reply(`🏷️ Проверяю замену хештегов на точки...`);
+    
+    try {
+        // Проверяем все этапы обработки
+        const originalText = testText;
+        const cleanedText = cleanContent(originalText);
+        const processedText = await processTextCompletely(originalText);
+        const isAd = isAdContent(originalText);
+        
+        let result = `📝 Проверка замены хештегов:\n\n`;
+        result += `🔍 Оригинал: "${originalText}"\n`;
+        result += `🧹 Очищенный: "${cleanedText}"\n`;
+        result += `✨ Обработанный: "${processedText}"\n`;
+        result += `🚫 Реклама: ${isAd ? 'ДА' : 'НЕТ'}\n\n`;
+        
+        // Проверяем хештеги на каждом этапе
+        const originalHashtags = (originalText.match(/#\w+/g) || []);
+        const cleanedHashtags = (cleanedText.match(/#\w+/g) || []);
+        const processedHashtags = (processedText.match(/#\w+/g) || []);
+        
+        // Подсчитываем точки (замененные хештеги)
+        const cleanedDots = (cleanedText.match(/\./g) || []).length;
+        const processedDots = (processedText.match(/\./g) || []).length;
+        
+        result += `🏷️ Хештеги оригинал: [${originalHashtags.join(', ')}]\n`;
+        result += `🏷️ Хештеги очищенные: [${cleanedHashtags.join(', ')}] (заменены на ${cleanedDots} точек)\n`;
+        result += `🏷️ Хештеги обработанные: [${processedHashtags.join(', ')}] (заменены на ${processedDots} точек)\n\n`;
+        
+        // Проверяем конкретно #игрок и #игра
+        const hasPlayer = originalHashtags.includes('#игрок');
+        const hasGame = originalHashtags.includes('#игра');
+        const hasPlayerCleaned = cleanedHashtags.includes('#игрок');
+        const hasGameCleaned = cleanedHashtags.includes('#игра');
+        const hasPlayerProcessed = processedHashtags.includes('#игрок');
+        const hasGameProcessed = processedHashtags.includes('#игра');
+        
+        result += `👤 #игрок:\n`;
+        result += `   Оригинал: ${hasPlayer ? '✅ ЕСТЬ' : '❌ НЕТ'}\n`;
+        result += `   Очищенный: ${hasPlayerCleaned ? '❌ НЕ ЗАМЕНЕН' : '✅ ЗАМЕНЕН НА ТОЧКУ'}\n`;
+        result += `   Обработанный: ${hasPlayerProcessed ? '❌ НЕ ЗАМЕНЕН' : '✅ ЗАМЕНЕН НА ТОЧКУ'}\n\n`;
+        
+        result += `🎮 #игра:\n`;
+        result += `   Оригинал: ${hasGame ? '✅ ЕСТЬ' : '❌ НЕТ'}\n`;
+        result += `   Очищенный: ${hasGameCleaned ? '❌ НЕ ЗАМЕНЕН' : '✅ ЗАМЕНЕН НА ТОЧКУ'}\n`;
+        result += `   Обработанный: ${hasGameProcessed ? '❌ НЕ ЗАМЕНЕН' : '✅ ЗАМЕНЕН НА ТОЧКУ'}\n\n`;
+        
+        // Итоговая оценка
+        const allReplaced = originalHashtags.length > 0 && cleanedHashtags.length === 0 && processedHashtags.length === 0;
+        
+        result += `📊 ИТОГ: ${allReplaced ? '✅ ВСЕ ХЕШТЕГИ ЗАМЕНЕНЫ НА ТОЧКИ' : '❌ ХЕШТЕГИ НЕ ЗАМЕНЕНЫ'}`;
+        
+        await ctx.reply(result);
+    } catch (error) {
+        await ctx.reply(`❌ Ошибка проверки хештегов: ${error.message}`);
+    }
+});
+
+// Команда для тестирования замены хештегов в реальных сообщениях
+bot.command('test_hashtag_replacement', async (ctx) => {
+    const testMessages = [
+        "Матч завершен! Отличная игра #игрок #игра #футбол",
+        "Новости спорта #спорт #новости #футбол #гол",
+        "Важная информация #важно #информация #новости",
+        "Текст без хештегов - обычная новость",
+        "Смешанный текст с #хештегами и обычными словами"
+    ];
+    
+    ctx.reply(`🏷️ Тестирую замену хештегов в сообщениях...`);
+    
+    for (let i = 0; i < testMessages.length; i++) {
+        const originalMessage = testMessages[i];
+        
+        try {
+            // Применяем полную обработку
+            const processedMessage = await processTextCompletely(originalMessage);
+            
+            // Подсчитываем хештеги и точки
+            const originalHashtags = (originalMessage.match(/#\w+/g) || []);
+            const processedHashtags = (processedMessage.match(/#\w+/g) || []);
+            const processedDots = (processedMessage.match(/\./g) || []).length;
+            
+            let result = `📝 Сообщение ${i + 1}:\n`;
+            result += `🔍 Оригинал: "${originalMessage}"\n`;
+            result += `✨ Обработано: "${processedMessage}"\n`;
+            result += `🏷️ Хештегов было: ${originalHashtags.length}\n`;
+            result += `🏷️ Хештегов стало: ${processedHashtags.length}\n`;
+            result += `🔴 Точек добавлено: ${processedDots}\n`;
+            result += `✅ Статус: ${processedHashtags.length === 0 ? 'ХЕШТЕГИ ЗАМЕНЕНЫ' : 'ХЕШТЕГИ ОСТАЛИСЬ'}\n\n`;
+            
+            await ctx.reply(result);
+            
+            // Пауза между сообщениями
+            await new Promise(resolve => setTimeout(resolve, 1000));
+        } catch (error) {
+            await ctx.reply(`❌ Ошибка в сообщении ${i + 1}: ${error.message}`);
+        }
+    }
+    
+    ctx.reply(`✅ Тестирование замены хештегов завершено!`);
+});
+
 // Команда для изменения задержки фильтрации
 bot.command('set_filter_delay', (ctx) => {
     const args = ctx.message.text.split(' ');
@@ -2066,11 +2415,60 @@ bot.command('toggle_ad_filter', (ctx) => {
     console.log(`🚫 Фильтрация рекламы: ${status}`);
 });
 
+// Команда для включения/выключения фильтрации хештегов
+bot.command('toggle_hashtag_filter', (ctx) => {
+    // Создаем глобальную переменную для управления фильтрацией хештегов
+    if (typeof global.HASHTAG_FILTER_ENABLED === 'undefined') {
+        global.HASHTAG_FILTER_ENABLED = false; // По умолчанию отключена
+    }
+    
+    global.HASHTAG_FILTER_ENABLED = !global.HASHTAG_FILTER_ENABLED;
+    const status = global.HASHTAG_FILTER_ENABLED ? 'ВКЛЮЧЕНА' : 'ОТКЛЮЧЕНА';
+    
+    ctx.reply(`🏷️ Фильтрация хештегов: ${status}\n\n${global.HASHTAG_FILTER_ENABLED ? '⚠️ Хештеги с рекламными словами будут блокироваться' : '✅ Все хештеги будут проходить'}`);
+    console.log(`🏷️ Фильтрация хештегов: ${status}`);
+});
+
 // Команда для принудительного включения фильтрации рекламы
 bot.command('force_ad_filter_on', (ctx) => {
     global.AD_FILTER_ENABLED = true;
-    ctx.reply(`🚫 Фильтрация рекламы ПРИНУДИТЕЛЬНО ВКЛЮЧЕНА`);
+    ctx.reply(`🚫 Фильтрация рекламы ПРИНУДИТЕЛЬНО ВКЛЮЧЕНА\n\nТеперь бот будет блокировать ВСЕ сообщения с рекламными элементами!`);
     console.log(`🚫 Фильтрация рекламы принудительно включена`);
+});
+
+// Команда для тестирования фильтрации рекламы с конкретным текстом
+bot.command('test_ad_filter_text', (ctx) => {
+    const args = ctx.message.text.split(' ');
+    if (args.length < 2) {
+        ctx.reply('💡 Использование: /test_ad_filter_text <текст для проверки>');
+        return;
+    }
+    
+    const textToTest = args.slice(1).join(' ');
+    ctx.reply(`🧪 Тестирую фильтрацию рекламы для текста: "${textToTest}"`);
+    
+    try {
+        const isAd = isAdContent(textToTest);
+        const status = isAd ? "🚫 БУДЕТ ЗАБЛОКИРОВАН" : "✅ ПРОЙДЕТ";
+        
+        let result = `📝 Результат проверки:\n`;
+        result += `Текст: "${textToTest}"\n`;
+        result += `Статус: ${status}\n`;
+        result += `Фильтрация: ${global.AD_FILTER_ENABLED ? 'ВКЛЮЧЕНА' : 'ОТКЛЮЧЕНА'}\n`;
+        
+        if (isAd) {
+            result += `\n🔍 Детали:\n`;
+            result += `• Текст содержит рекламные элементы\n`;
+            result += `• Сообщение будет заблокировано\n`;
+        } else {
+            result += `\n✅ Текст не содержит рекламных элементов`;
+        }
+        
+        ctx.reply(result);
+    } catch (error) {
+        console.error('❌ Ошибка тестирования фильтрации:', error);
+        ctx.reply('❌ Ошибка тестирования фильтрации');
+    }
 });
 
 // Команда для показа статуса фильтрации рекламы
@@ -2091,10 +2489,45 @@ bot.command('ad_filter_status', (ctx) => {
         statusText += `• Цены и скидки (скидка, цена, %)\n`;
         statusText += `• Призывы к действию (купить, заказать)\n`;
         statusText += `• Контакты (звоните, пишите, whatsapp)\n`;
-        statusText += `• Ссылки на сайты (www., http, .com)\n\n`;
-        statusText += `📊 Порог срабатывания: 2+ совпадения (сбалансированная фильтрация)`;
+        statusText += `• Ссылки на сайты (www., http, .com)\n`;
+        statusText += `• Социальные сети (instagram, facebook, vk)\n`;
+        statusText += `• Рекламные символы (🔥💥⚡🎉🎊🎯💯)\n`;
+        statusText += `• Телефоны и email адреса\n`;
+        statusText += `• Цифры с валютами и проценты\n\n`;
+        statusText += `📊 Порог срабатывания: 1+ совпадение (строгая фильтрация)\n`;
+        statusText += `🚀 Используйте /force_ad_filter_on для принудительного включения\n`;
+        statusText += `🧪 Используйте /test_ad_filter_text для тестирования`;
     } else {
-        statusText += `⚠️ Рекламные сообщения будут проходить без фильтрации`;
+        statusText += `⚠️ Рекламные сообщения будут проходить без фильтрации\n`;
+        statusText += `🚫 Используйте /force_ad_filter_on для включения фильтрации`;
+    }
+    
+    ctx.reply(statusText);
+});
+
+// Команда для показа статуса фильтрации хештегов
+bot.command('hashtag_filter_status', (ctx) => {
+    if (typeof global.HASHTAG_FILTER_ENABLED === 'undefined') {
+        global.HASHTAG_FILTER_ENABLED = false; // По умолчанию отключена
+    }
+    
+    const status = global.HASHTAG_FILTER_ENABLED ? 'ВКЛЮЧЕНА' : 'ОТКЛЮЧЕНА';
+    const icon = global.HASHTAG_FILTER_ENABLED ? '🚫' : '✅';
+    
+    let statusText = `${icon} Статус фильтрации хештегов: ${status}\n\n`;
+    
+    if (global.HASHTAG_FILTER_ENABLED) {
+        statusText += `⚠️ Хештеги с рекламными словами будут блокироваться\n`;
+        statusText += `🔍 Примеры блокируемых хештегов:\n`;
+        statusText += `• #скидка, #акция, #распродажа\n`;
+        statusText += `• #купить, #заказать, #доставка\n`;
+        statusText += `• #iphone, #apple, #samsung\n`;
+        statusText += `• #бесплатно, #новинка, #лучшая_цена\n\n`;
+        statusText += `📊 Хештеги проверяются на рекламные слова`;
+    } else {
+        statusText += `✅ Все хештеги проходят без фильтрации\n`;
+        statusText += `🏷️ Хештеги исключаются из проверки на рекламу\n`;
+        statusText += `📝 Сообщения с рекламными хештегами не блокируются`;
     }
     
     ctx.reply(statusText);
@@ -2637,10 +3070,16 @@ bot.on('channel_post', async (ctx) => {
         // 🚀 ПРОВЕРЯЕМ РЕКЛАМУ В АЛЬБОМЕ
         if (originalCaption && originalCaption.trim() !== '') {
             // 🚀 ИСПРАВЛЯЕМ: Проверяем на рекламу ДО очистки текста
+            console.log(`🔍 Проверяю альбом ${groupId} на рекламу...`);
+            console.log(`📝 Текст альбома: "${originalCaption.substring(0, 100)}..."`);
+            console.log(`🚫 Фильтрация рекламы: ${global.AD_FILTER_ENABLED ? 'ВКЛЮЧЕНА' : 'ОТКЛЮЧЕНА'}`);
+            
             if (global.AD_FILTER_ENABLED !== false && isAdContent(originalCaption)) {
                 console.log(`🚫 РЕКЛАМА В АЛЬБОМЕ БЛОКИРОВАНА! Альбом ${groupId} не будет переслан`);
                 console.log(`📝 Рекламный текст альбома: "${originalCaption.substring(0, 100)}..."`);
                 return; // Полностью блокируем альбом
+            } else {
+                console.log(`✅ Альбом ${groupId} прошел проверку на рекламу`);
             }
         }
         
@@ -2742,10 +3181,16 @@ bot.on('channel_post', async (ctx) => {
             
             if (originalText && originalText.trim() !== '') {
                 // 🚀 ИСПРАВЛЯЕМ: Проверяем на рекламу ДО очистки текста
+                console.log(`🔍 Проверяю сообщение ${post.message_id} на рекламу...`);
+                console.log(`📝 Текст: "${originalText.substring(0, 100)}..."`);
+                console.log(`🚫 Фильтрация рекламы: ${global.AD_FILTER_ENABLED ? 'ВКЛЮЧЕНА' : 'ОТКЛЮЧЕНА'}`);
+                
                 if (global.AD_FILTER_ENABLED !== false && isAdContent(originalText)) {
                     console.log(`🚫 РЕКЛАМА БЛОКИРОВАНА! Сообщение ${post.message_id} не будет переслано`);
                     console.log(`📝 Рекламный текст: "${originalText.substring(0, 100)}..."`);
                     return; // Полностью блокируем сообщение
+                } else {
+                    console.log(`✅ Сообщение ${post.message_id} прошло проверку на рекламу`);
                 }
                 
                 // Очищаем контент от рекламы и ссылок (после проверки)

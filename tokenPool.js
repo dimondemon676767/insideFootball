@@ -8,14 +8,14 @@ module.exports = [
     { token: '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', model: 'deepseek/deepseek-chat-v3-0324:free' },
     { token: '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', model: 'deepseek/deepseek-chat-v3-0324:free' },
     { token: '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', model: 'deepseek/deepseek-chat-v3-0324:free' },
-    { token: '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', model: 'mistralai/mistral-7b-instruct:free' },
+    { token: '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', model: 'deepseek/deepseek-chat-v3-0324:free' },
     { token: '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', model: 'deepseek/deepseek-chat-v3-0324:free' },
-    { token: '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', model: 'tngtech/deepseek-r1t-chimera:free' },
+    { token: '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', model: 'deepseek/deepseek-chat-v3-0324:free' },
     
     // Дополнительные токены
     { token: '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', model: 'deepseek/deepseek-chat-v3-0324:free' },
     { token: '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', model: 'deepseek/deepseek-chat-v3-0324:free' },
-    { token: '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', model: 'tngtech/deepseek-r1t-chimera:free' },
+    { token: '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', model: 'deepseek/deepseek-chat-v3-0324:free' },
 ];
 
 
