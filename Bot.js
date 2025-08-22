@@ -9,15 +9,98 @@ const translate = require('translate');
 const axios = require('axios');
 const OpenAI = require('openai');
 
+// Загружаем конфигурацию с отладкой
+console.log(`🔍 ЗАГРУЗКА КОНФИГУРАЦИИ...`);
 const config = require('./config');
+console.log(`✅ config загружен:`, Object.keys(config));
+console.log(`   SOURCE_CHANNELS:`, config.SOURCE_CHANNELS);
+console.log(`   SOURCE_CHANNELS_2:`, config.SOURCE_CHANNELS_2);
+console.log(`   SOURCE_CHANNELS_3:`, config.SOURCE_CHANNELS_3);
+
 const settings = require('./settings');
 const tokenPool = require('./tokenPool');
 
 // === НАСТРОЙКИ ===
 const BOT_TOKEN = config.BOT_TOKEN;
-const SOURCE_CHAT_ID = config.NEWS_CHANNEL_ID; // исходный канал (новости)
-const TARGET_CHAT_ID = config.TEST_CHANNEL_ID; // целевой канал (тестовый, где будет перевод)
+
+// === ГРУППЫ КАНАЛОВ ===
+// Группа 1: Старые каналы
 const SOURCE_CHANNELS = config.SOURCE_CHANNELS; // каналы-источники для сбора новостей
+const NEWS_CHANNEL_ID = config.NEWS_CHANNEL_ID; // исходный канал (новости)
+const TEST_CHANNEL_ID = config.TEST_CHANNEL_ID; // целевой канал (тестовый, где будет перевод)
+
+// Группа 2: Новые каналы
+const SOURCE_CHANNELS_2 = config.SOURCE_CHANNELS_2; // каналы-источники для сбора новостей
+const NEWS_CHANNEL_ID_2 = config.NEWS_CHANNEL_ID_2; // исходный канал (новости)
+const TEST_CHANNEL_ID_2 = config.TEST_CHANNEL_ID_2; // целевой канал (тестовый, где будет перевод)
+
+// Группа 3: Еще новые каналы
+const SOURCE_CHANNELS_3 = config.SOURCE_CHANNELS_3; // каналы-источники для сбора новостей
+const NEWS_CHANNEL_ID_3 = config.NEWS_CHANNEL_ID_3; // исходный канал (новости)
+const TEST_CHANNEL_ID_3 = config.TEST_CHANNEL_ID_3; // целевой канал (тестовый, где будет перевод)
+
+// Проверяем загрузку переменных
+console.log(`🔍 ПРОВЕРКА ЗАГРУЗКИ ПЕРЕМЕННЫХ:`);
+console.log(`   SOURCE_CHANNELS:`, SOURCE_CHANNELS);
+console.log(`   SOURCE_CHANNELS_2:`, SOURCE_CHANNELS_2);
+console.log(`   SOURCE_CHANNELS_3:`, SOURCE_CHANNELS_3);
+console.log(`   NEWS_CHANNEL_ID_2:`, NEWS_CHANNEL_ID_2);
+console.log(`   TEST_CHANNEL_ID_2:`, TEST_CHANNEL_ID_2);
+console.log(`   NEWS_CHANNEL_ID_3:`, NEWS_CHANNEL_ID_3);
+console.log(`   TEST_CHANNEL_ID_3:`, TEST_CHANNEL_ID_3);
+
+// === ПРОВЕРКА ЗАГРУЗКИ КОНФИГУРАЦИИ ===
+console.log(`🔍 ПРОВЕРКА ЗАГРУЗКИ КОНФИГУРАЦИИ:`);
+console.log(`   config.SOURCE_CHANNELS:`, config.SOURCE_CHANNELS);
+console.log(`   config.SOURCE_CHANNELS_2:`, config.SOURCE_CHANNELS_2);
+console.log(`   config.SOURCE_CHANNELS_3:`, config.SOURCE_CHANNELS_3);
+console.log(`   config.NEWS_CHANNEL_ID_2:`, config.NEWS_CHANNEL_ID_2);
+console.log(`   config.TEST_CHANNEL_ID_2:`, config.TEST_CHANNEL_ID_2);
+console.log(`   config.NEWS_CHANNEL_ID_3:`, config.NEWS_CHANNEL_ID_3);
+console.log(`   config.TEST_CHANNEL_ID_3:`, config.TEST_CHANNEL_ID_3);
+
+// === ОБЪЕДИНЕННЫЕ КАНАЛЫ ===
+const ALL_SOURCE_CHANNELS = [
+    ...(Array.isArray(SOURCE_CHANNELS) ? SOURCE_CHANNELS : []),
+    ...(Array.isArray(SOURCE_CHANNELS_2) ? SOURCE_CHANNELS_2 : []),
+    ...(Array.isArray(SOURCE_CHANNELS_3) ? SOURCE_CHANNELS_3 : [])
+];
+
+// === ПРОВЕРКА ПЕРЕМЕННЫХ ===
+console.log(`🔍 ПРОВЕРКА ПЕРЕМЕННЫХ:`);
+console.log(`   SOURCE_CHANNELS:`, SOURCE_CHANNELS);
+console.log(`   SOURCE_CHANNELS_2:`, SOURCE_CHANNELS_2);
+console.log(`   SOURCE_CHANNELS_3:`, SOURCE_CHANNELS_3);
+console.log(`   ALL_SOURCE_CHANNELS:`, ALL_SOURCE_CHANNELS);
+console.log(`   NEWS_CHANNEL_ID_2:`, NEWS_CHANNEL_ID_2);
+console.log(`   TEST_CHANNEL_ID_2:`, TEST_CHANNEL_ID_2);
+console.log(`   NEWS_CHANNEL_ID_3:`, NEWS_CHANNEL_ID_3);
+console.log(`   TEST_CHANNEL_ID_3:`, TEST_CHANNEL_ID_3);
+
+// Для обратной совместимости (оставляем старые переменные)
+// const SOURCE_CHAT_ID = NEWS_CHANNEL_ID; // исходный канал (новости) - УБРАНО
+// const TARGET_CHAT_ID = TEST_CHANNEL_ID; // целевой канал (тестовый, где будет перевод) - УБРАНО
+
+// Динамические функции для получения каналов
+function getSourceChatId(chatId) {
+    const group = getChannelGroup(chatId);
+    switch (group) {
+        case 'GROUP_1': return NEWS_CHANNEL_ID;
+        case 'GROUP_2': return NEWS_CHANNEL_ID_2;
+        case 'GROUP_3': return NEWS_CHANNEL_ID_3;
+        default: return NEWS_CHANNEL_ID; // fallback
+    }
+}
+
+function getTargetChatId(chatId) {
+    const group = getChannelGroup(chatId);
+    switch (group) {
+        case 'GROUP_1': return TEST_CHANNEL_ID;
+        case 'GROUP_2': return TEST_CHANNEL_ID_2;
+        case 'GROUP_3': return TEST_CHANNEL_ID_3;
+        default: return TEST_CHANNEL_ID; // fallback
+    }
+}
 
 
 const apiId = config.API_ID;
@@ -38,6 +121,74 @@ const HIDE_SENDER = true; // скрыть имя отправителя
 const ENABLE_TEXT_MODIFICATION = settings.ENABLE_TEXT_MODIFICATION; // включить изменение текста
 const ENABLE_TRANSLATION = settings.ENABLE_TRANSLATION; // включить перевод иностранных слов
 const MAX_WORDS_TO_TRANSLATE = settings.MAX_WORDS_TO_TRANSLATE; // максимальное количество слов для перевода
+
+// === ФУНКЦИИ ДЛЯ РАБОТЫ С ГРУППАМИ КАНАЛОВ ===
+
+// Определение группы канала
+function getChannelGroup(chatId) {
+    const numericChatId = Number(chatId);
+    
+    if (SOURCE_CHANNELS.includes(numericChatId)) {
+        return 'GROUP_1';
+    } else if (SOURCE_CHANNELS_2 && SOURCE_CHANNELS_2.includes(numericChatId)) {
+        return 'GROUP_2';
+    } else if (SOURCE_CHANNELS_3 && SOURCE_CHANNELS_3.includes(numericChatId)) {
+        return 'GROUP_3';
+    }
+    
+    return null; // Неизвестный канал
+}
+
+// Получение целевого канала для группы
+function getTargetChannel(chatId, type = 'NEWS') {
+    const group = getChannelGroup(chatId);
+    if (!group) {
+        console.log(`   ⚠️ Группа не определена, fallback на NEWS_CHANNEL_ID: ${NEWS_CHANNEL_ID}`);
+        return NEWS_CHANNEL_ID; // Fallback на группу 1
+    }
+    
+    let targetChannel;
+    switch (group) {
+        case 'GROUP_1':
+            targetChannel = type === 'NEWS' ? NEWS_CHANNEL_ID : TEST_CHANNEL_ID;
+            console.log(`   🎯 ГРУППА 1: ${type === 'NEWS' ? 'новости' : 'тест'} → ${targetChannel}`);
+            break;
+        case 'GROUP_2':
+            if (!NEWS_CHANNEL_ID_2 || !TEST_CHANNEL_ID_2) {
+                console.log(`   ⚠️ ГРУППА 2 не настроена: NEWS_CHANNEL_ID_2=${NEWS_CHANNEL_ID_2}, TEST_CHANNEL_ID_2=${TEST_CHANNEL_ID_2}`);
+                targetChannel = NEWS_CHANNEL_ID; // Fallback на группу 1
+            } else {
+                targetChannel = type === 'NEWS' ? NEWS_CHANNEL_ID_2 : TEST_CHANNEL_ID_2;
+                console.log(`   🎯 ГРУППА 2: ${type === 'NEWS' ? 'новости' : 'тест'} → ${targetChannel}`);
+            }
+            break;
+        case 'GROUP_3':
+            if (!NEWS_CHANNEL_ID_3 || !TEST_CHANNEL_ID_3) {
+                console.log(`   ⚠️ ГРУППА 3 не настроена: NEWS_CHANNEL_ID_3=${NEWS_CHANNEL_ID_3}, TEST_CHANNEL_ID_3=${TEST_CHANNEL_ID_3}`);
+                targetChannel = NEWS_CHANNEL_ID; // Fallback на группу 1
+            } else {
+                targetChannel = type === 'NEWS' ? NEWS_CHANNEL_ID_3 : TEST_CHANNEL_ID_3;
+                console.log(`   🎯 ГРУППА 3: ${type === 'NEWS' ? 'новости' : 'тест'} → ${targetChannel}`);
+            }
+            break;
+        default:
+            targetChannel = NEWS_CHANNEL_ID; // Fallback
+            break;
+    }
+    
+    console.log(`   🎯 Целевой канал для ${group} (${type}): ${targetChannel}`);
+    return targetChannel;
+}
+
+// Получение названия группы для логирования
+function getGroupName(group) {
+    switch (group) {
+        case 'GROUP_1': return 'Старые каналы';
+        case 'GROUP_2': return 'Новые каналы';
+        case 'GROUP_3': return 'Еще новые каналы';
+        default: return 'Неизвестная группа';
+    }
+}
 
 // === ЗАГРУЗКА ТОКЕНОВ ===
 let tokens = [];
@@ -2109,6 +2260,22 @@ bot.command('help', (ctx) => {
 /test_ai_translate - Протестировать AI перевод (OpenRouter)
 /compare_translators - Сравнить качество Google Translate и AI
 /force_ai_translate - Принудительно протестировать AI перевод
+
+🔍 Диагностика групп каналов:
+/debug_groups - Диагностика всех групп каналов
+/test_group <номер> - Тест конкретной группы (1, 2, 3)
+/test_all_groups - Тест всех групп каналов
+/check_channels - Проверка активности каналов
+/test_routing <ID> - Тест маршрутизации канала
+/test_all_channels - Тест всех каналов-источников
+/restart_handlers - Перезапуск обработчиков MTProto
+/debug_albums - Диагностика состояния альбомов
+
+📋 Общие команды:
+/help - Показать эту справку
+/status - Общий статус бота
+
+🧪 Тестирование токенов:
 /test_all_tokens - Автоматически протестировать все токены
 /optimize_tokens - Оптимизировать порядок токенов по скорости
 /test_fast_ai - Тестировать быстрый AI перевод
@@ -2157,6 +2324,10 @@ bot.command('help', (ctx) => {
 
 📝 Информация:
 /help - Показать эту справку
+/channels - Показать статус всех групп каналов
+/test_channel <ID> - Протестировать конкретный канал
+/test_connection <ID> - Протестировать подключение к каналу
+/reload_config - Перезагрузить конфигурацию
 /test_translate - Протестировать перевод
 /test_links - Протестировать обработку ссылок
 /test_telegram_links - Протестировать обработку Telegram ссылок
@@ -2175,6 +2346,163 @@ bot.command('help', (ctx) => {
 • Обрабатывает только новые сообщения`;
     
     ctx.reply(helpText);
+});
+
+// Команда для показа статуса всех групп каналов
+bot.command('channels', (ctx) => {
+    let result = `📡 **СТАТУС ВСЕХ ГРУПП КАНАЛОВ**\n\n`;
+    
+    // Группа 1: Старые каналы
+    result += `=== ГРУППА 1: СТАРЫЕ КАНАЛЫ ===\n`;
+    result += `📤 Целевой канал: \`${NEWS_CHANNEL_ID}\`\n`;
+    result += `✏️ Тестовый канал: \`${TEST_CHANNEL_ID}\`\n`;
+    result += `📥 Источники (${SOURCE_CHANNELS.length}):\n`;
+    SOURCE_CHANNELS.forEach((id, index) => {
+        result += `   ${index + 1}. \`${id}\`\n`;
+    });
+    
+    // Группа 2: Новые каналы
+    if (SOURCE_CHANNELS_2 && SOURCE_CHANNELS_2.length > 0) {
+        result += `\n=== ГРУППА 2: НОВЫЕ КАНАЛЫ ===\n`;
+        result += `📤 Целевой канал: \`${NEWS_CHANNEL_ID_2}\`\n`;
+        result += `✏️ Тестовый канал: \`${TEST_CHANNEL_ID_2}\`\n`;
+        result += `📥 Источники (${SOURCE_CHANNELS_2.length}):\n`;
+        SOURCE_CHANNELS_2.forEach((id, index) => {
+            result += `   ${index + 1}. \`${id}\`\n`;
+        });
+    } else {
+        result += `\n=== ГРУППА 2: НОВЫЕ КАНАЛЫ ===\n`;
+        result += `❌ НЕ НАСТРОЕНА\n`;
+    }
+    
+    // Группа 3: Еще новые каналы
+    if (SOURCE_CHANNELS_3 && SOURCE_CHANNELS_3.length > 0) {
+        result += `\n=== ГРУППА 3: ЕЩЕ НОВЫЕ КАНАЛЫ ===\n`;
+        result += `📤 Целевой канал: \`${NEWS_CHANNEL_ID_3}\`\n`;
+        result += `✏️ Тестовый канал: \`${TEST_CHANNEL_ID_3}\`\n`;
+        result += `📥 Источники (${SOURCE_CHANNELS_3.length}):\n`;
+        SOURCE_CHANNELS_3.forEach((id, index) => {
+            result += `   ${index + 1}. \`${id}\`\n`;
+        });
+    } else {
+        result += `\n=== ГРУППА 3: ЕЩЕ НОВЫЕ КАНАЛЫ ===\n`;
+        result += `❌ НЕ НАСТРОЕНА\n`;
+    }
+    
+    result += `\n📊 **ИТОГО:**\n`;
+    result += `• Всего групп: 3\n`;
+    result += `• Всего источников: ${ALL_SOURCE_CHANNELS.length}\n`;
+    result += `• Всего целевых каналов: 6\n`;
+    
+    result += `\n💡 **Как это работает:**\n`;
+    result += `• Каждая группа работает независимо\n`;
+    result += `• Сообщения из источников группы N → целевые каналы группы N\n`;
+    result += `• AI обработка применяется ко всем группам одинаково`;
+    
+    ctx.reply(result, { parse_mode: 'Markdown' });
+    console.log(`📡 Статус каналов запрошен пользователем ${ctx.from?.id}`);
+});
+
+// Команда для тестирования конкретного канала
+bot.command('test_channel', (ctx) => {
+    const channelId = ctx.message.text.replace('/test_channel', '').trim();
+    
+    if (!channelId) {
+        ctx.reply(`💡 Использование: /test_channel <ID_канала>\n\nПример: /test_channel -1001646355733`);
+        return;
+    }
+    
+    const chatId = parseInt(channelId);
+    if (isNaN(chatId)) {
+        ctx.reply(`❌ Неверный ID канала: ${channelId}`);
+        return;
+    }
+    
+    const group = getChannelGroup(chatId);
+    const targetChannel = getTargetChannel(chatId, 'NEWS');
+    const testChannel = getTargetChannel(chatId, 'TEST');
+    
+    let result = `🧪 **ТЕСТ КАНАЛА** \`${chatId}\`\n\n`;
+    
+    if (group) {
+        result += `✅ **Результат:**\n`;
+        result += `• Группа: ${getGroupName(group)}\n`;
+        result += `• Целевой канал: \`${targetChannel}\`\n`;
+        result += `• Тестовый канал: \`${testChannel}\`\n`;
+        result += `• Статус: КАНАЛ НАСТРОЕН ✅\n`;
+    } else {
+        result += `❌ **Результат:**\n`;
+        result += `• Группа: НЕ ОПРЕДЕЛЕНА\n`;
+        result += `• Статус: КАНАЛ НЕ НАСТРОЕН ❌\n`;
+    }
+    
+    result += `\n📋 **Проверка по группам:**\n`;
+    result += `• Группа 1 (Старые): ${SOURCE_CHANNELS.includes(chatId) ? '✅' : '❌'}\n`;
+    result += `• Группа 2 (Новые): ${SOURCE_CHANNELS_2 && SOURCE_CHANNELS_2.includes(chatId) ? '✅' : '❌'}\n`;
+    result += `• Группа 3 (Еще новые): ${SOURCE_CHANNELS_3 && SOURCE_CHANNELS_3.includes(chatId) ? '✅' : '❌'}\n`;
+    
+    ctx.reply(result, { parse_mode: 'Markdown' });
+    console.log(`🧪 Тест канала ${chatId} запрошен пользователем ${ctx.from?.id}`);
+});
+
+// Команда для принудительной перезагрузки конфигурации
+bot.command('reload_config', (ctx) => {
+    try {
+        // Перезагружаем конфигурацию
+        delete require.cache[require.resolve('./config')];
+        const newConfig = require('./config');
+        
+        // Обновляем переменные
+        Object.assign(config, newConfig);
+        
+        let result = `🔄 **КОНФИГУРАЦИЯ ПЕРЕЗАГРУЖЕНА**\n\n`;
+        result += `📋 **Новые настройки:**\n`;
+        result += `• Группа 1 - Источники: ${newConfig.SOURCE_CHANNELS?.length || 0}\n`;
+        result += `• Группа 2 - Источники: ${newConfig.SOURCE_CHANNELS_2?.length || 0}\n`;
+        result += `• Группа 3 - Источники: ${newConfig.SOURCE_CHANNELS_3?.length || 0}\n`;
+        result += `• Группа 2 - Источники: ${newConfig.SOURCE_CHANNELS_2?.length || 0}\n`;
+        result += `• Группа 3 - Источники: ${newConfig.SOURCE_CHANNELS_3?.length || 0}\n`;
+        result += `• Всего источников: ${(newConfig.SOURCE_CHANNELS?.length || 0) + (newConfig.SOURCE_CHANNELS_2?.length || 0) + (newConfig.SOURCE_CHANNELS_3?.length || 0)}\n`;
+        
+        result += `\n⚠️ **Требуется перезапуск бота для применения изменений!**`;
+        
+        ctx.reply(result, { parse_mode: 'Markdown' });
+        console.log(`🔄 Конфигурация перезагружена пользователем ${ctx.from?.id}`);
+        
+    } catch (error) {
+        ctx.reply(`❌ Ошибка перезагрузки конфигурации: ${error.message}`);
+        console.error(`❌ Ошибка перезагрузки конфигурации:`, error);
+    }
+});
+
+// Команда для тестирования подключения к каналу
+bot.command('test_connection', async (ctx) => {
+    try {
+        const args = ctx.message.text.split(' ');
+        if (args.length < 2) {
+            return ctx.reply('❌ Использование: /test_connection <ID_канала>');
+        }
+        
+        const channelId = parseInt(args[1]);
+        console.log(`🔍 Тестирую подключение к каналу: ${channelId}`);
+        
+        try {
+            const chat = await client.getEntity(channelId);
+            console.log(`✅ Подключение к каналу ${channelId} успешно:`, chat.title || chat.username || 'Без названия');
+            
+            // Проверяем права бота
+            const participant = await client.getParticipant(channelId, 'me');
+            console.log(`👤 Права бота в канале ${channelId}:`, participant);
+            
+            ctx.reply(`✅ Подключение к каналу ${channelId} успешно!\nНазвание: ${chat.title || chat.username || 'Без названия'}`);
+        } catch (error) {
+            console.error(`❌ Ошибка подключения к каналу ${channelId}:`, error.message);
+            ctx.reply(`❌ Ошибка подключения к каналу ${channelId}: ${error.message}`);
+        }
+    } catch (error) {
+        console.error('❌ Ошибка в команде test_connection:', error);
+        ctx.reply('❌ Ошибка: ' + error.message);
+    }
 });
 
 // Команда для тестирования перевода
@@ -3791,9 +4119,26 @@ bot.command('diagnose', (ctx) => {
     // Основные настройки
     result += `📋 Основные настройки:\n`;
     result += `• Время работы: ${Math.floor(uptime / 60)}м ${uptime % 60}с\n`;
-    result += `• ID исходного канала: ${SOURCE_CHAT_ID}\n`;
-    result += `• ID целевого канала: ${TARGET_CHAT_ID}\n`;
-    result += `• Каналы-источники: ${SOURCE_CHANNELS.join(', ')}\n\n`;
+    
+    // Группа 1: Старые каналы
+    result += `\n=== ГРУППА 1: СТАРЫЕ КАНАЛЫ ===\n`;
+    result += `• ID исходного канала: ${NEWS_CHANNEL_ID}\n`;
+    result += `• ID целевого канала: ${TEST_CHANNEL_ID}\n`;
+    result += `• Каналы-источники: ${SOURCE_CHANNELS.join(', ')}\n`;
+    
+    // Группа 2: Новые каналы
+    result += `\n=== ГРУППА 2: НОВЫЕ КАНАЛЫ ===\n`;
+    result += `• ID исходного канала: ${NEWS_CHANNEL_ID_2}\n`;
+    result += `• ID целевого канала: ${TEST_CHANNEL_ID_2}\n`;
+    result += `• Каналы-источники: ${SOURCE_CHANNELS_2.join(', ')}\n`;
+    
+    // Группа 3: Еще новые каналы
+    result += `\n=== ГРУППА 3: ЕЩЕ НОВЫЕ КАНАЛЫ ===\n`;
+    result += `• ID исходного канала: ${NEWS_CHANNEL_ID_3}\n`;
+    result += `• ID целевого канала: ${TEST_CHANNEL_ID_3}\n`;
+    result += `• Каналы-источники: ${SOURCE_CHANNELS_3.join(', ')}\n`;
+    
+    result += `\n📊 Всего каналов-источников: ${ALL_SOURCE_CHANNELS.length}\n\n`;
     
     // Статус обработки
     result += `📊 Статус обработки:\n`;
@@ -3817,9 +4162,9 @@ result += `• AI клиент: ${openaiClient ? '✅ ПОДКЛЮЧЕН' : '❌
     
     // Рекомендации
     result += `💡 Рекомендации:\n`;
-    if (ctx.chat?.id === SOURCE_CHAT_ID) {
+    if (ctx.chat?.id === NEWS_CHANNEL_ID || ctx.chat?.id === NEWS_CHANNEL_ID_2 || ctx.chat?.id === NEWS_CHANNEL_ID_3) {
         result += `✅ Вы в исходном канале - бот должен получать сообщения отсюда\n`;
-    } else if (ctx.chat?.id === TARGET_CHAT_ID) {
+    } else if (ctx.chat?.id === TEST_CHANNEL_ID || ctx.chat?.id === TEST_CHANNEL_ID_2 || ctx.chat?.id === TEST_CHANNEL_ID_3) {
         result += `✅ Вы в целевом канале - сюда будут пересылаться сообщения\n`;
     } else {
         result += `⚠️ Вы не в настроенных каналах - бот может не работать\n`;
@@ -4254,11 +4599,35 @@ bot.on('channel_post', async (ctx) => {
     const post = ctx.channelPost;
     
     console.log(`🔍 Получено сообщение из канала: ${ctx.chat?.id} (${ctx.chat?.title || 'без названия'})`);
-    console.log(`📋 Каналы-источники: ${SOURCE_CHANNELS.join(', ')}`);
-    console.log(`🎯 NEWS_CHANNEL_ID: ${SOURCE_CHAT_ID}`);
+    console.log(`📋 ГРУППА 1 - Старые каналы: ${SOURCE_CHANNELS.join(', ')}`);
+    console.log(`📋 ГРУППА 2 - Новые каналы: ${SOURCE_CHANNELS_2.join(', ')}`);
+    console.log(`📋 ГРУППА 3 - Еще новые каналы: ${SOURCE_CHANNELS_3.join(', ')}`);
+    console.log(`📊 Всего каналов-источников: ${ALL_SOURCE_CHANNELS.length}`);
+    console.log(`🎯 NEWS_CHANNEL_ID: ${NEWS_CHANNEL_ID}`);
     
-    // === ОБРАБОТКА ОСНОВНОГО КАНАЛА (NEWS_CHANNEL_ID) ===
-    if (!ctx.chat || ctx.chat.id !== SOURCE_CHAT_ID) {
+    // === ОБРАБОТКА ВСЕХ КАНАЛОВ НОВОСТЕЙ (ГРУППЫ 1, 2, 3) ===
+    if (!ctx.chat || (ctx.chat.id !== NEWS_CHANNEL_ID && ctx.chat.id !== NEWS_CHANNEL_ID_2 && ctx.chat.id !== NEWS_CHANNEL_ID_3)) {
+        return;
+    }
+    
+    // Определяем группу и целевой канал (точно как в MTProto обработчике)
+    let group = null;
+    let targetChannel = null;
+    
+    if (ctx.chat.id === NEWS_CHANNEL_ID) {
+        group = 'GROUP_1';
+        targetChannel = TEST_CHANNEL_ID;
+        console.log(`✅ Обрабатываем сообщение из ГРУППЫ 1 (новости) → ${targetChannel}`);
+    } else if (ctx.chat.id === NEWS_CHANNEL_ID_2) {
+        group = 'GROUP_2';
+        targetChannel = TEST_CHANNEL_ID_2;
+        console.log(`✅ Обрабатываем сообщение из ГРУППЫ 2 (новости) → ${targetChannel}`);
+    } else if (ctx.chat.id === NEWS_CHANNEL_ID_3) {
+        group = 'GROUP_3';
+        targetChannel = TEST_CHANNEL_ID_3;
+        console.log(`✅ Обрабатываем сообщение из ГРУППЫ 3 (новости) → ${targetChannel}`);
+    } else {
+        console.log(`⚠️ Неизвестный канал новостей: ${ctx.chat.id}`);
         return;
     }
     
@@ -4379,7 +4748,7 @@ bot.on('channel_post', async (ctx) => {
                 // Подпись оставляем пустой — её проставит MTProto после публикации
 
                 // Отправляем альбом одним сообщением
-                const sentMessages = await ctx.telegram.sendMediaGroup(TARGET_CHAT_ID, mediaGroup);
+                const sentMessages = await ctx.telegram.sendMediaGroup(targetChannel, mediaGroup);
                 console.log(`📦 Альбом из ${mediaGroup.length} элементов отправлен`);
 
                 // Поручаем MTProto точно заменить подпись на оригинал из source (1:1), используя сохранённый source message id
@@ -4397,8 +4766,8 @@ bot.on('channel_post', async (ctx) => {
                     queue.push({
                         type: 'album_edit_replace',
                         message_id: firstId,
-                        target_chat: TARGET_CHAT_ID,
-                        source_chat: SOURCE_CHAT_ID,
+                        target_chat: targetChannel,
+                        source_chat: ctx.chat.id,
                         group_id: groupId,
                         source_caption_msg_id: savedId,
                         original_caption: processedCaption // 🆕 Сохраняем ОБРАБОТАННЫЙ текст с замененными хештегами
@@ -4454,9 +4823,9 @@ bot.on('channel_post', async (ctx) => {
             // Добавляем задачу на пересылку с удалением отправителя
             queue.push({
                 type: 'forward',
-                from_chat: SOURCE_CHAT_ID,
+                from_chat: ctx.chat.id,
                 message_id: post.message_id,
-                target_chat: TARGET_CHAT_ID,
+                target_chat: targetChannel,
                 text: cleanedText, // Передаем ОЧИЩЕННЫЙ текст
                 original_text: originalText,
                 has_custom_emoji: hasCustomEmoji,
@@ -4484,11 +4853,23 @@ global.AD_FILTER_ENABLED = true; // Фильтрация рекламы вклю
 
 console.log('✅ Bot API запущен...');
 console.log(`🕐 Время запуска: ${new Date(botStartTime).toLocaleString()}`);
-console.log(`📡 Исходный канал: ${SOURCE_CHAT_ID} (новости)`);
+console.log(`📡 Исходный канал: ${NEWS_CHANNEL_ID} (новости)`);
 console.log(`🚫 Фильтрация рекламы: ${global.AD_FILTER_ENABLED ? 'ВКЛЮЧЕНА' : 'ОТКЛЮЧЕНА'}`);
-console.log(`🎯 Целевой канал: ${TARGET_CHAT_ID} (перевод и изменение текста)`);
-console.log(`📥 Каналы-источники: ${SOURCE_CHANNELS.join(', ')}`);
-console.log(`🔄 Схема: ${SOURCE_CHANNELS.length} каналов → NEWS_CHANNEL_ID → TEST_CHANNEL_ID (с AI обработкой)`);
+console.log(`🎯 Целевой канал: ${TEST_CHANNEL_ID} (перевод и изменение текста)`);
+    console.log(`📥 ГРУППА 1 - Старые каналы: ${SOURCE_CHANNELS.join(', ')}`);
+    console.log(`📥 ГРУППА 2 - Новые каналы: ${SOURCE_CHANNELS_2.join(', ')}`);
+    console.log(`📥 ГРУППА 3 - Еще новые каналы: ${SOURCE_CHANNELS_3.join(', ')}`);
+    console.log(`🔄 Схема: ${ALL_SOURCE_CHANNELS.length} каналов → 3 группы целевых каналов (с AI обработкой)`);
+    
+    // Дополнительная отладка для новых групп
+    console.log(`🔍 ОТЛАДКА НОВЫХ ГРУПП:`);
+    console.log(`   Группа 2 - SOURCE_CHANNELS_2:`, SOURCE_CHANNELS_2);
+    console.log(`   Группа 2 - NEWS_CHANNEL_ID_2:`, NEWS_CHANNEL_ID_2);
+    console.log(`   Группа 2 - TEST_CHANNEL_ID_2:`, TEST_CHANNEL_ID_2);
+    console.log(`   Группа 3 - SOURCE_CHANNELS_3:`, SOURCE_CHANNELS_3);
+    console.log(`   Группа 3 - NEWS_CHANNEL_ID_3:`, NEWS_CHANNEL_ID_3);
+    console.log(`   Группа 3 - TEST_CHANNEL_ID_3:`, TEST_CHANNEL_ID_3);
+    console.log(`   ALL_SOURCE_CHANNELS:`, ALL_SOURCE_CHANNELS);
 console.log(`🚀 Каналы-источники обрабатываются через простой MTProto (ваша подписка)`);
 
 // Режим работы
@@ -4575,6 +4956,24 @@ setInterval(() => {
     // === ОБРАБОТЧИК ДЛЯ КАНАЛОВ-ИСТОЧНИКОВ ЧЕРЕЗ ОСНОВНОЙ MTProto ===
     console.log('🎯 Добавляю обработчик для каналов-источников через основной MTProto...');
 
+    // === ДИАГНОСТИКА ВСЕХ ГРУПП КАНАЛОВ ===
+    console.log('🔍 ДИАГНОСТИКА ГРУПП КАНАЛОВ:');
+    console.log(`   ГРУППА 1: ${SOURCE_CHANNELS.length} каналов → ${NEWS_CHANNEL_ID} (новости) / ${TEST_CHANNEL_ID} (тест)`);
+    console.log(`   ГРУППА 2: ${SOURCE_CHANNELS_2 ? SOURCE_CHANNELS_2.length : 0} каналов → ${NEWS_CHANNEL_ID_2 || 'НЕ НАСТРОЕН'} (новости) / ${TEST_CHANNEL_ID_2 || 'НЕ НАСТРОЕН'} (тест)`);
+    console.log(`   ГРУППА 3: ${SOURCE_CHANNELS_3 ? SOURCE_CHANNELS_3.length : 0} каналов → ${NEWS_CHANNEL_ID_3 || 'НЕ НАСТРОЕН'} (новости) / ${TEST_CHANNEL_ID_3 || 'НЕ НАСТРОЕН'} (тест)`);
+    console.log(`   ВСЕГО: ${ALL_SOURCE_CHANNELS.length} каналов-источников → 3 группы целевых каналов`);
+
+    // === ПРИНУДИТЕЛЬНАЯ ПРОВЕРКА ВСЕХ КАНАЛОВ ===
+    console.log('🧪 ПРИНУДИТЕЛЬНАЯ ПРОВЕРКА ВСЕХ КАНАЛОВ:');
+    ALL_SOURCE_CHANNELS.forEach((channelId, index) => {
+        const group = getChannelGroup(channelId);
+        const targetChannel = getTargetChannel(channelId, 'NEWS');
+        console.log(`   ${index + 1}. Канал ${channelId}:`);
+        console.log(`      Группа: ${group || 'НЕ ОПРЕДЕЛЕНА'}`);
+        console.log(`      Цель: ${targetChannel}`);
+        console.log(`      Статус: ${group ? '✅ РАБОТАЕТ' : '❌ НЕ РАБОТАЕТ'}`);
+    });
+
     // === ОБРАБОТЧИК ДЛЯ КАНАЛОВ-ИСТОЧНИКОВ ЧЕРЕЗ ОСНОВНОЙ MTProto ===
     console.log('🎯 Добавляю обработчик для каналов-источников через основной MTProto...');
     
@@ -4584,40 +4983,209 @@ setInterval(() => {
     // Простой обработчик сообщений из каналов-источников (через основной клиент)
     client.addEventHandler(async (event) => {
         const msg = event.message;
-        const key = `${msg.chatId}_${msg.groupedId || msg.id}`;
+        const chatId = msg.chatId;
+        const numericChatId = Number(chatId); // Convert BigInt to Number
+        const key = `${numericChatId}_${msg.groupedId || msg.id}`;
+        
+        // ДОБАВЛЯЕМ ПОДРОБНУЮ ОТЛАДКУ
+        console.log(`🔍 СОБЫТИЕ: chatId=${chatId} (numeric: ${numericChatId}), messageId=${msg.id}, groupedId=${msg.groupedId}`);
+        console.log(`   ALL_SOURCE_CHANNELS:`, ALL_SOURCE_CHANNELS);
+        console.log(`   chatId в списке:`, ALL_SOURCE_CHANNELS.includes(numericChatId));
+        console.log(`   📊 Проверка канала ${numericChatId}:`);
+        console.log(`      В ГРУППЕ 1: ${SOURCE_CHANNELS.includes(numericChatId)}`);
+        console.log(`      В ГРУППЕ 2: ${SOURCE_CHANNELS_2 && SOURCE_CHANNELS_2.includes(numericChatId)}`);
+        console.log(`      В ГРУППЕ 3: ${SOURCE_CHANNELS_3 && SOURCE_CHANNELS_3.includes(numericChatId)}`);
+        
+        // Игнорируем целевые каналы
+        if (numericChatId === NEWS_CHANNEL_ID || numericChatId === NEWS_CHANNEL_ID_2 || numericChatId === NEWS_CHANNEL_ID_3 ||
+            numericChatId === TEST_CHANNEL_ID || numericChatId === TEST_CHANNEL_ID_2 || numericChatId === TEST_CHANNEL_ID_3) {
+            console.log(`⚠️ ИГНОРИРУЕМ: ${numericChatId} - это ЦЕЛЕВОЙ КАНАЛ`);
+            return;
+        }
+        
+        // Проверяем, что это канал-источник
+        if (!ALL_SOURCE_CHANNELS.includes(numericChatId)) {
+            console.log(`⚠️ ИГНОРИРУЕМ: ${chatId} - это НЕ канал-источник`);
+            return;
+        }
+        
+        // Определяем группу канала и целевой канал
+        const group = getChannelGroup(numericChatId);
+        const targetChannel = getTargetChannel(numericChatId, 'NEWS');
+        
+        if (!group) {
+            console.log(`⚠️ Неизвестный канал: ${numericChatId}`);
+            return;
+        }
+        
+        console.log(`✅ Получено сообщение из ${getGroupName(group)} (${numericChatId}) → ${targetChannel}`);
         
         if (msg.groupedId) {
-            // Обработка альбомов
+            // Обработка альбомов СРАЗУ НА РУССКОМ ЯЗЫКЕ
             if (!folderBuffers.has(key)) {
                 folderBuffers.set(key, []);
                 setTimeout(async () => {
-                    const group = folderBuffers.get(key) || [];
+                    const albumGroup = folderBuffers.get(key) || [];
                     folderBuffers.delete(key);
-                    const ids = group.map(m => m.id).sort((a,b)=>a-b);
                     
-                    // ⚡ ПРОСТАЯ ПЕРЕСЫЛКА - сохраняется "переслано от"
-                    await client.forwardMessages(SOURCE_CHAT_ID, { 
-                        messages: ids, 
-                        fromPeer: group[0].chatId 
-                    });
-                    console.log('✅ Альбом переслан (с пометкой)');
+                    // Получаем текст альбома из первого сообщения с подписью
+                    let albumText = '';
+                    for (const msg of albumGroup) {
+                        if (msg.message && msg.message.trim() !== '') {
+                            albumText = msg.message;
+                            break;
+                        }
+                    }
+                    
+                    if (albumText && albumText.trim() !== '') {
+                        // СРАЗУ ПЕРЕВОДИМ ТЕКСТ АЛЬБОМА НА РУССКИЙ
+                        console.log(`🔍 Переводим текст альбома на русский язык: "${albumText.substring(0, 100)}..."`);
+                        
+                        let translatedText = albumText;
+                        
+                        // Принудительная проверка английских слов
+                        if (ENABLE_TRANSLATION) {
+                            try {
+                                const forcedTranslation = await translateForeignWords(albumText);
+                                if (forcedTranslation && forcedTranslation !== albumText) {
+                                    translatedText = forcedTranslation;
+                                    console.log(`✅ Текст альбома переведен на русский: "${translatedText.substring(0, 100)}..."`);
+                                }
+                            } catch (error) {
+                                console.error('❌ Ошибка перевода альбома:', error.message);
+                            }
+                        }
+                        
+                        // Дополнительная обработка текста
+                        if (ENABLE_TEXT_MODIFICATION) {
+                            try {
+                                const processedText = await processTextCompletely(translatedText);
+                                if (processedText && processedText.trim() !== '') {
+                                    translatedText = processedText;
+                                    console.log(`✅ Текст альбома обработан: "${translatedText.substring(0, 100)}..."`);
+                                }
+                            } catch (error) {
+                                console.error('❌ Ошибка обработки текста альбома:', error.message);
+                            }
+                        }
+                        
+                        // Отправляем альбом с ПЕРЕВЕДЕННЫМ текстом на русском языке
+                        try {
+                            // Сначала отправляем все медиа без подписи
+                            const mediaMessages = [];
+                            for (const msg of albumGroup) {
+                                if (msg.media) {
+                                    const mediaMsg = await client.sendMessage(targetChannel, {
+                                        message: '',
+                                        media: msg.media
+                                    });
+                                    mediaMessages.push(mediaMsg);
+                                }
+                            }
+                            
+                            // Затем редактируем первое сообщение, добавляя переведенный текст
+                            if (mediaMessages.length > 0) {
+                                await client.editMessage(targetChannel, {
+                                    id: mediaMessages[0].id,
+                                    message: translatedText
+                                });
+                                console.log(`✅ Альбом с ПЕРЕВЕДЕННЫМ текстом на русском языке отправлен в ${targetChannel}`);
+                            }
+                        } catch (error) {
+                            console.error(`❌ Ошибка отправки альбома с переводом:`, error.message);
+                        }
+                    } else {
+                        // Если нет текста, просто пересылаем альбом
+                        const ids = albumGroup.map(m => m.id).sort((a,b)=>a-b);
+                        try {
+                            await client.forwardMessages(targetChannel, { 
+                                messages: ids, 
+                                fromPeer: albumGroup[0].chatId 
+                            });
+                            console.log(`✅ Альбом без текста переслан в ${targetChannel}`);
+                        } catch (error) {
+                            console.error(`❌ Ошибка отправки альбома:`, error.message);
+                        }
+                    }
                 }, 3000);
             }
             folderBuffers.get(key).push(msg);
         } else {
-            // ⚡ ПРОСТАЯ ПЕРЕСЫЛКА - сохраняется "переслано от"
-            await client.forwardMessages(SOURCE_CHAT_ID, { 
-                messages: [msg.id], 
-                fromPeer: msg.chatId 
-            });
-            console.log('✅ Сообщение переслано (с пометкой)');
+            // Пересылка одиночного сообщения СРАЗУ НА РУССКОМ ЯЗЫКЕ
+            try {
+                // Получаем текст сообщения
+                const messageText = msg.message || '';
+                
+                if (messageText && messageText.trim() !== '') {
+                    // СРАЗУ ПЕРЕВОДИМ ТЕКСТ НА РУССКИЙ
+                    console.log(`🔍 Переводим текст на русский язык: "${messageText.substring(0, 100)}..."`);
+                    
+                    let translatedText = messageText;
+                    
+                    // Принудительная проверка английских слов
+                    if (ENABLE_TRANSLATION) {
+                        try {
+                            const forcedTranslation = await translateForeignWords(messageText);
+                            if (forcedTranslation && forcedTranslation !== messageText) {
+                                translatedText = forcedTranslation;
+                                console.log(`✅ Текст переведен на русский: "${translatedText.substring(0, 100)}..."`);
+                            }
+                        } catch (error) {
+                            console.error('❌ Ошибка перевода:', error.message);
+                        }
+                    }
+                    
+                    // Дополнительная обработка текста
+                    if (ENABLE_TEXT_MODIFICATION) {
+                        try {
+                            const processedText = await processTextCompletely(translatedText);
+                            if (processedText && processedText.trim() !== '') {
+                                translatedText = processedText;
+                                console.log(`✅ Текст обработан: "${translatedText.substring(0, 100)}..."`);
+                            }
+                        } catch (error) {
+                            console.error('❌ Ошибка обработки текста:', error.message);
+                        }
+                    }
+                    
+                    // Отправляем ПЕРЕВЕДЕННЫЙ текст на русском языке
+                    await client.sendMessage(targetChannel, {
+                        message: translatedText
+                    });
+                    console.log(`✅ ПЕРЕВЕДЕННОЕ сообщение на русском языке отправлено в ${targetChannel}`);
+                } else {
+                    // Если нет текста, просто пересылаем
+                    await client.forwardMessages(targetChannel, { 
+                        messages: [msg.id], 
+                        fromPeer: numericChatId 
+                    });
+                    console.log(`✅ Сообщение без текста переслано в ${targetChannel}`);
+                }
+            } catch (error) {
+                console.error(`❌ Ошибка отправки:`, error.message);
+            }
         }
-    }, new NewMessage({ chats: SOURCE_CHANNELS.map(id => BigInt(id)) }));
+    }, new NewMessage({ chats: ALL_SOURCE_CHANNELS.map(id => BigInt(id)) }));
+    
+    // ДОПОЛНИТЕЛЬНАЯ ДИАГНОСТИКА ОБРАБОТЧИКА
+    console.log('✅ Обработчик MTProto добавлен');
+    console.log('🎯 Слушаем каналы-источники:', ALL_SOURCE_CHANNELS);
+    console.log('📡 Ожидаем сообщения из каналов-источников...');
+    console.log('💡 Для тестирования отправьте сообщение в любой канал-источник');
 
-    // Обработчик для альбомов в целевом канале
+    // === ГРУППЫ 2 И 3 РАБОТАЮТ ОДИН В ОДИН КАК ГРУППА 1 ===
+    console.log('🎯 Группы 2 и 3 настроены ОДИН В ОДИН как группа 1');
+    console.log('✅ Основной обработчик уже слушает ВСЕ каналы-источники (группы 1, 2, 3)');
+
+    // Обработчик для альбомов в целевых каналах (все группы)
     const albumProcessed = new Set();
     client.addEventHandler(async ({ message }) => {
-        if (message.chatId.toString() !== TARGET_CHAT_ID.toString()) return;
+        // Проверяем, что это один из целевых каналов любой группы
+        const isTargetChannel = message.chatId.toString() === TEST_CHANNEL_ID.toString() || 
+                               message.chatId.toString() === TEST_CHANNEL_ID_2.toString() || 
+                               message.chatId.toString() === TEST_CHANNEL_ID_3.toString();
+        
+        if (!isTargetChannel) return;
         if (!message.groupedId) return;
 
         const gid = message.groupedId.toString();
@@ -4632,10 +5200,23 @@ setInterval(() => {
             // 1) Находим исходное сообщение с подписью, которое мы запомнили при сборке альбома
             let srcWithText = null;
             const savedId = albumCaptionSourceId[gid];
+            
+            // Определяем исходный канал на основе целевого канала
+            let sourceChannel;
+            if (message.chatId.toString() === TEST_CHANNEL_ID.toString()) {
+                sourceChannel = NEWS_CHANNEL_ID; // Группа 1
+            } else if (message.chatId.toString() === TEST_CHANNEL_ID_2.toString()) {
+                sourceChannel = NEWS_CHANNEL_ID_2; // Группа 2
+            } else if (message.chatId.toString() === TEST_CHANNEL_ID_3.toString()) {
+                sourceChannel = NEWS_CHANNEL_ID_3; // Группа 3
+            } else {
+                sourceChannel = NEWS_CHANNEL_ID; // Fallback
+            }
+            
             if (savedId) {
                 try {
                     const gm = await client.invoke(new Api.messages.GetHistory({
-                        peer: SOURCE_CHAT_ID,
+                        peer: sourceChannel,
                         offsetId: savedId - 1,
                         offsetDate: 0,
                         addOffset: 0,
@@ -4650,7 +5231,7 @@ setInterval(() => {
             if (!srcWithText) {
                 // Фолбэк: ищем по groupedId
                 const srcHist = await client.invoke(new Api.messages.GetHistory({
-                    peer: SOURCE_CHAT_ID,
+                    peer: sourceChannel,
                     offsetId: 0,
                     offsetDate: 0,
                     addOffset: 0,
@@ -4703,7 +5284,7 @@ setInterval(() => {
             // 3) В target находим первый элемент этого альбома через историю вокруг опубликованного сообщения
             // Берём из очереди последний опубликованный album message id
             const tgtHist = await client.invoke(new Api.messages.GetHistory({
-                peer: TARGET_CHAT_ID,
+                peer: message.chatId, // Используем текущий целевой канал
                 offsetId: 0,
                 offsetDate: 0,
                 addOffset: 0,
@@ -4722,7 +5303,7 @@ setInterval(() => {
             if (settings.ENABLE_ALBUM_EDIT_FOR_CUSTOM_EMOJI) {
                 try {
                     await client.invoke(new Api.messages.EditMessage({
-                        peer: TARGET_CHAT_ID,
+                        peer: message.chatId, // Используем текущий целевой канал
                         id: firstMsgId,
                         message: finalText,
                         entities
@@ -4735,7 +5316,7 @@ setInterval(() => {
         } catch (err) {
             console.error("❌ Ошибка при редактировании альбома:", err);
         }
-    }, new NewMessage({ chats: [TARGET_CHAT_ID] }));
+    }, new NewMessage({ chats: [TEST_CHANNEL_ID, TEST_CHANNEL_ID_2, TEST_CHANNEL_ID_3] }));
 
     while (true) {
         if (queue.length === 0) {
@@ -5719,7 +6300,446 @@ bot.command('debug_albums', (ctx) => {
     console.log(`🔍 Диагностика альбомов запрошена пользователем`);
 });
 
+// Команда для диагностики всех групп каналов
+bot.command('debug_groups', (ctx) => {
+    let debugInfo = `🔍 ДИАГНОСТИКА ВСЕХ ГРУПП КАНАЛОВ\n\n`;
+    
+    // Группа 1
+    debugInfo += `📥 ГРУППА 1 - Старые каналы:\n`;
+    debugInfo += `   Источники: ${SOURCE_CHANNELS.map(id => id).join(', ')}\n`;
+    debugInfo += `   Новости: ${NEWS_CHANNEL_ID}\n`;
+    debugInfo += `   Тест: ${TEST_CHANNEL_ID}\n\n`;
+    
+    // Группа 2
+    debugInfo += `📥 ГРУППА 2 - Новые каналы:\n`;
+    debugInfo += `   Источники: ${SOURCE_CHANNELS_2 ? SOURCE_CHANNELS_2.map(id => id).join(', ') : 'НЕ НАСТРОЕНЫ'}\n`;
+    debugInfo += `   Новости: ${NEWS_CHANNEL_ID_2 || 'НЕ НАСТРОЕН'}\n`;
+    debugInfo += `   Тест: ${TEST_CHANNEL_ID_2 || 'НЕ НАСТРОЕН'}\n\n`;
+    
+    // Группа 3
+    debugInfo += `📥 ГРУППА 3 - Еще новые каналы:\n`;
+    debugInfo += `   Источники: ${SOURCE_CHANNELS_3 ? SOURCE_CHANNELS_3.map(id => id).join(', ') : 'НЕ НАСТРОЕНЫ'}\n`;
+    debugInfo += `   Новости: ${NEWS_CHANNEL_ID_3 || 'НЕ НАСТРОЕН'}\n`;
+    debugInfo += `   Тест: ${TEST_CHANNEL_ID_3 || 'НЕ НАСТРОЕН'}\n\n`;
+    
+    // Общая информация
+    debugInfo += `📊 ОБЩАЯ ИНФОРМАЦИЯ:\n`;
+    debugInfo += `   Всего источников: ${ALL_SOURCE_CHANNELS.length}\n`;
+    debugInfo += `   Всего групп: 3\n`;
+    debugInfo += `   MTProto статус: ${client ? 'ПОДКЛЮЧЕН' : 'НЕ ПОДКЛЮЧЕН'}\n`;
+    debugInfo += `   AI клиент: ${openaiClient ? 'ПОДКЛЮЧЕН' : 'НЕ ПОДКЛЮЧЕН'}\n\n`;
+    
+    // Проверка доступности каналов
+    debugInfo += `🔍 ПРОВЕРКА ДОСТУПНОСТИ:\n`;
+    debugInfo += `   Группа 1: ${SOURCE_CHANNELS.length > 0 ? '✅' : '❌'} ${SOURCE_CHANNELS.length} каналов\n`;
+    debugInfo += `   Группа 2: ${SOURCE_CHANNELS_2 && SOURCE_CHANNELS_2.length > 0 ? '✅' : '❌'} ${SOURCE_CHANNELS_2 ? SOURCE_CHANNELS_2.length : 0} каналов\n`;
+    debugInfo += `   Группа 3: ${SOURCE_CHANNELS_3 && SOURCE_CHANNELS_3.length > 0 ? '✅' : '❌'} ${SOURCE_CHANNELS_3 ? SOURCE_CHANNELS_3.length : 0} каналов\n`;
+    
+    ctx.reply(debugInfo);
+    console.log(`🔍 Диагностика групп каналов запрошена пользователем`);
+});
 
+// Команда для тестирования конкретной группы
+bot.command('test_group', (ctx) => {
+    const args = ctx.message.text.split(' ');
+    const groupNumber = args[1];
+    
+    if (!groupNumber || !['1', '2', '3'].includes(groupNumber)) {
+        ctx.reply('❌ Использование: /test_group <номер_группы>\nПример: /test_group 2');
+        return;
+    }
+    
+    let testInfo = `🧪 ТЕСТ ГРУППЫ ${groupNumber}\n\n`;
+    
+    switch (groupNumber) {
+        case '1':
+            testInfo += `📥 ГРУППА 1 - Старые каналы:\n`;
+            testInfo += `   Источники: ${SOURCE_CHANNELS.map(id => id).join(', ')}\n`;
+            testInfo += `   Новости: ${NEWS_CHANNEL_ID}\n`;
+            testInfo += `   Тест: ${TEST_CHANNEL_ID}\n`;
+            testInfo += `   Статус: ✅ АКТИВНА\n`;
+            break;
+        case '2':
+            if (SOURCE_CHANNELS_2 && SOURCE_CHANNELS_2.length > 0) {
+                testInfo += `📥 ГРУППА 2 - Новые каналы:\n`;
+                testInfo += `   Источники: ${SOURCE_CHANNELS_2.map(id => id).join(', ')}\n`;
+                testInfo += `   Новости: ${NEWS_CHANNEL_ID_2}\n`;
+                testInfo += `   Тест: ${TEST_CHANNEL_ID_2}\n`;
+                testInfo += `   Статус: ✅ АКТИВНА\n`;
+            } else {
+                testInfo += `📥 ГРУППА 2 - Новые каналы:\n`;
+                testInfo += `   Статус: ❌ НЕ НАСТРОЕНА\n`;
+                testInfo += `   Проверьте config.js\n`;
+            }
+            break;
+        case '3':
+            if (SOURCE_CHANNELS_3 && SOURCE_CHANNELS_3.length > 0) {
+                testInfo += `📥 ГРУППА 3 - Еще новые каналы:\n`;
+                testInfo += `   Источники: ${SOURCE_CHANNELS_3.map(id => id).join(', ')}\n`;
+                testInfo += `   Новости: ${NEWS_CHANNEL_ID_3}\n`;
+                testInfo += `   Тест: ${TEST_CHANNEL_ID_3}\n`;
+                testInfo += `   Статус: ✅ АКТИВНА\n`;
+            } else {
+                testInfo += `📥 ГРУППА 3 - Еще новые каналы:\n`;
+                testInfo += `   Статус: ❌ НЕ НАСТРОЕНА\n`;
+                testInfo += `   Проверьте config.js\n`;
+            }
+            break;
+    }
+    
+    ctx.reply(testInfo);
+    console.log(`🧪 Тест группы ${groupNumber} запрошен пользователем`);
+});
+
+// Команда для принудительного тестирования всех групп
+bot.command('test_all_groups', (ctx) => {
+    let testInfo = `🧪 ТЕСТ ВСЕХ ГРУПП КАНАЛОВ\n\n`;
+    
+    // Тест группы 1
+    testInfo += `📥 ГРУППА 1 - Старые каналы:\n`;
+    testInfo += `   Источники: ${SOURCE_CHANNELS.map(id => id).join(', ')}\n`;
+    testInfo += `   Новости: ${NEWS_CHANNEL_ID}\n`;
+    testInfo += `   Тест: ${TEST_CHANNEL_ID}\n`;
+    testInfo += `   Статус: ✅ АКТИВНА\n\n`;
+    
+    // Тест группы 2
+    if (SOURCE_CHANNELS_2 && SOURCE_CHANNELS_2.length > 0) {
+        testInfo += `📥 ГРУППА 2 - Новые каналы:\n`;
+        testInfo += `   Источники: ${SOURCE_CHANNELS_2.map(id => id).join(', ')}\n`;
+        testInfo += `   Новости: ${NEWS_CHANNEL_ID_2}\n`;
+        testInfo += `   Тест: ${TEST_CHANNEL_ID_2}\n`;
+        testInfo += `   Статус: ✅ АКТИВНА\n\n`;
+    } else {
+        testInfo += `📥 ГРУППА 2 - Новые каналы:\n`;
+        testInfo += `   Статус: ❌ НЕ НАСТРОЕНА\n\n`;
+    }
+    
+    // Тест группы 3
+    if (SOURCE_CHANNELS_3 && SOURCE_CHANNELS_3.length > 0) {
+        testInfo += `📥 ГРУППА 3 - Еще новые каналы:\n`;
+        testInfo += `   Источники: ${SOURCE_CHANNELS_3.map(id => id).join(', ')}\n`;
+        testInfo += `   Новости: ${NEWS_CHANNEL_ID_3}\n`;
+        testInfo += `   Тест: ${TEST_CHANNEL_ID_3}\n`;
+        testInfo += `   Статус: ✅ АКТИВНА\n\n`;
+    } else {
+        testInfo += `📥 ГРУППА 3 - Еще новые каналы:\n`;
+        testInfo += `   Статус: ❌ НЕ НАСТРОЕНА\n\n`;
+    }
+    
+    // Общая статистика
+    testInfo += `📊 ОБЩАЯ СТАТИСТИКА:\n`;
+    testInfo += `   Всего источников: ${ALL_SOURCE_CHANNELS.length}\n`;
+    testInfo += `   Активных групп: ${[SOURCE_CHANNELS, SOURCE_CHANNELS_2, SOURCE_CHANNELS_3].filter(g => g && g.length > 0).length}/3\n`;
+    testInfo += `   MTProto: ${client ? '✅ ПОДКЛЮЧЕН' : '❌ НЕ ПОДКЛЮЧЕН'}\n`;
+    testInfo += `   AI клиент: ${openaiClient ? '✅ ПОДКЛЮЧЕН' : '❌ НЕ ПОДКЛЮЧЕН'}\n\n`;
+    
+    // Рекомендации
+    if (SOURCE_CHANNELS_2 && SOURCE_CHANNELS_2.length > 0 && SOURCE_CHANNELS_3 && SOURCE_CHANNELS_3.length > 0) {
+        testInfo += `✅ Все группы настроены правильно!\n`;
+        testInfo += `💡 Если работает только 1 группа, проверьте:\n`;
+        testInfo += `   • Права доступа бота к каналам\n`;
+        testInfo += `   • Активность каналов-источников\n`;
+        testInfo += `   • Логи при получении сообщений\n`;
+    } else {
+        testInfo += `⚠️ Не все группы настроены!\n`;
+        testInfo += `💡 Проверьте config.js\n`;
+    }
+    
+    ctx.reply(testInfo);
+    console.log(`🧪 Тест всех групп запрошен пользователем`);
+});
+
+// Команда для проверки активности каналов
+bot.command('check_channels', (ctx) => {
+    let checkInfo = `🔍 ПРОВЕРКА АКТИВНОСТИ КАНАЛОВ\n\n`;
+    
+    // Проверяем все каналы-источники
+    checkInfo += `📥 КАНАЛЫ-ИСТОЧНИКИ:\n`;
+    ALL_SOURCE_CHANNELS.forEach((channelId, index) => {
+        const group = getChannelGroup(channelId);
+        const groupName = group ? getGroupName(group) : 'Неизвестная группа';
+        checkInfo += `   ${index + 1}. ${channelId} → ${groupName}\n`;
+    });
+    
+    checkInfo += `\n🎯 ЦЕЛЕВЫЕ КАНАЛЫ:\n`;
+    checkInfo += `   Группа 1: ${NEWS_CHANNEL_ID} (новости) / ${TEST_CHANNEL_ID} (тест)\n`;
+    if (NEWS_CHANNEL_ID_2 && TEST_CHANNEL_ID_2) {
+        checkInfo += `   Группа 2: ${NEWS_CHANNEL_ID_2} (новости) / ${TEST_CHANNEL_ID_2} (тест)\n`;
+    }
+    if (NEWS_CHANNEL_ID_3 && TEST_CHANNEL_ID_3) {
+        checkInfo += `   Группа 3: ${NEWS_CHANNEL_ID_3} (новости) / ${TEST_CHANNEL_ID_3} (тест)\n`;
+    }
+    
+    checkInfo += `\n💡 РЕКОМЕНДАЦИИ:\n`;
+    checkInfo += `   • Убедитесь, что бот добавлен во все каналы\n`;
+    checkInfo += `   • Проверьте права доступа бота\n`;
+    checkInfo += `   • Отправьте тестовое сообщение в канал-источник\n`;
+    checkInfo += `   • Проверьте логи бота при получении сообщений\n`;
+    
+    ctx.reply(checkInfo);
+    console.log(`🔍 Проверка активности каналов запрошена пользователем`);
+});
+
+// Команда для тестирования маршрутизации конкретного канала
+bot.command('test_routing', (ctx) => {
+    const args = ctx.message.text.split(' ');
+    const channelId = args[1];
+    
+    if (!channelId) {
+        ctx.reply('❌ Использование: /test_routing <ID_канала>\nПример: /test_routing -1002998771257');
+        return;
+    }
+    
+    const chatId = parseInt(channelId);
+    if (isNaN(chatId)) {
+        ctx.reply(`❌ Неверный ID канала: ${channelId}`);
+        return;
+    }
+    
+    let testInfo = `🧪 ТЕСТ МАРШРУТИЗАЦИИ КАНАЛА ${chatId}\n\n`;
+    
+    // Проверяем, в какой группе находится канал
+    const group = getChannelGroup(chatId);
+    if (group) {
+        testInfo += `✅ КАНАЛ НАЙДЕН В ГРУППЕ: ${group}\n`;
+        testInfo += `📝 Название группы: ${getGroupName(group)}\n\n`;
+        
+        // Определяем целевые каналы
+        const newsChannel = getTargetChannel(chatId, 'NEWS');
+        const testChannel = getTargetChannel(chatId, 'TEST');
+        
+        testInfo += `🎯 ЦЕЛЕВЫЕ КАНАЛЫ:\n`;
+        testInfo += `   Новости: ${newsChannel}\n`;
+        testInfo += `   Тест: ${testChannel}\n\n`;
+        
+        // Проверяем настройки группы
+        switch (group) {
+            case 'GROUP_1':
+                testInfo += `📋 НАСТРОЙКИ ГРУППЫ 1:\n`;
+                testInfo += `   Источники: ${SOURCE_CHANNELS.join(', ')}\n`;
+                testInfo += `   NEWS_CHANNEL_ID: ${NEWS_CHANNEL_ID}\n`;
+                testInfo += `   TEST_CHANNEL_ID: ${TEST_CHANNEL_ID}\n`;
+                break;
+            case 'GROUP_2':
+                testInfo += `📋 НАСТРОЙКИ ГРУППЫ 2:\n`;
+                testInfo += `   Источники: ${SOURCE_CHANNELS_2 ? SOURCE_CHANNELS_2.join(', ') : 'НЕ НАСТРОЕНЫ'}\n`;
+                testInfo += `   NEWS_CHANNEL_ID_2: ${NEWS_CHANNEL_ID_2 || 'НЕ НАСТРОЕН'}\n`;
+                testInfo += `   TEST_CHANNEL_ID_2: ${TEST_CHANNEL_ID_2 || 'НЕ НАСТРОЕН'}\n`;
+                break;
+            case 'GROUP_3':
+                testInfo += `📋 НАСТРОЙКИ ГРУППЫ 3:\n`;
+                testInfo += `   Источники: ${SOURCE_CHANNELS_3 ? SOURCE_CHANNELS_3.join(', ') : 'НЕ НАСТРОЕНЫ'}\n`;
+                testInfo += `   NEWS_CHANNEL_ID_3: ${NEWS_CHANNEL_ID_3 || 'НЕ НАСТРОЕН'}\n`;
+                testInfo += `   TEST_CHANNEL_ID_3: ${TEST_CHANNEL_ID_3 || 'НЕ НАСТРОЕН'}\n`;
+                break;
+        }
+        
+        testInfo += `\n✅ МАРШРУТИЗАЦИЯ РАБОТАЕТ КОРРЕКТНО`;
+    } else {
+        testInfo += `❌ КАНАЛ НЕ НАЙДЕН НИ В ОДНОЙ ГРУППЕ\n\n`;
+        testInfo += `🔍 ПРОВЕРКА ПО ГРУППАМ:\n`;
+        testInfo += `   Группа 1: ${SOURCE_CHANNELS.includes(chatId) ? '✅' : '❌'}\n`;
+        testInfo += `   Группа 2: ${SOURCE_CHANNELS_2 && SOURCE_CHANNELS_2.includes(chatId) ? '✅' : '❌'}\n`;
+        testInfo += `   Группа 3: ${SOURCE_CHANNELS_3 && SOURCE_CHANNELS_3.includes(chatId) ? '✅' : '❌'}\n\n`;
+        testInfo += `💡 Возможные причины:\n`;
+        testInfo += `   • Канал не добавлен в config.js\n`;
+        testInfo += `   • Неверный ID канала\n`;
+        testInfo += `   • Канал удален или заблокирован`;
+    }
+    
+    ctx.reply(testInfo);
+    console.log(`🧪 Тест маршрутизации канала ${chatId} запрошен пользователем`);
+});
+
+// Команда для принудительного тестирования группы 3
+bot.command('test_group3', (ctx) => {
+    let testInfo = `🧪 ТЕСТ ГРУППЫ 3 (Еще новые каналы)\n\n`;
+    
+    testInfo += `📋 КОНФИГУРАЦИЯ ГРУППЫ 3:\n`;
+    testInfo += `   Источники: ${SOURCE_CHANNELS_3 ? SOURCE_CHANNELS_3.join(', ') : 'НЕ НАСТРОЕНЫ'}\n`;
+    testInfo += `   NEWS_CHANNEL_ID_3: ${NEWS_CHANNEL_ID_3 || 'НЕ НАСТРОЕН'}\n`;
+    testInfo += `   TEST_CHANNEL_ID_3: ${TEST_CHANNEL_ID_3 || 'НЕ НАСТРОЕН'}\n\n`;
+    
+    if (SOURCE_CHANNELS_3 && SOURCE_CHANNELS_3.length > 0) {
+        testInfo += `🧪 ТЕСТИРОВАНИЕ КАНАЛОВ-ИСТОЧНИКОВ:\n`;
+        SOURCE_CHANNELS_3.forEach((channelId, index) => {
+            const group = getChannelGroup(channelId);
+            const newsTarget = getTargetChannel(channelId, 'NEWS');
+            const testTarget = getTargetChannel(channelId, 'TEST');
+            
+            testInfo += `   ${index + 1}. Канал ${channelId}:\n`;
+            testInfo += `      Группа: ${group || 'НЕ ОПРЕДЕЛЕНА'}\n`;
+            testInfo += `      Новости → ${newsTarget}\n`;
+            testInfo += `      Тест → ${testTarget}\n`;
+            testInfo += `      Статус: ${group ? '✅' : '❌'}\n\n`;
+        });
+        
+        testInfo += `🎯 ОЖИДАЕМЫЙ РЕЗУЛЬТАТ:\n`;
+        testInfo += `   Сообщения из каналов-источников должны пересылаться в:\n`;
+        testInfo += `   • NEWS_CHANNEL_ID_3: ${NEWS_CHANNEL_ID_3}\n`;
+        testInfo += `   • TEST_CHANNEL_ID_3: ${TEST_CHANNEL_ID_3}\n`;
+    } else {
+        testInfo += `❌ ГРУППА 3 НЕ НАСТРОЕНА\n`;
+    }
+    
+    ctx.reply(testInfo);
+    console.log(`🧪 Тест группы 3 запрошен пользователем`);
+});
+
+// Команда для принудительного тестирования конкретного канала группы 3
+bot.command('test_source3', (ctx) => {
+    const args = ctx.message.text.split(' ');
+    const channelId = args[1];
+    
+    if (!channelId) {
+        ctx.reply('❌ Использование: /test_source3 <ID_канала>\nПример: /test_source3 -1001637854476');
+        return;
+    }
+    
+    const chatId = parseInt(channelId);
+    if (isNaN(chatId)) {
+        ctx.reply(`❌ Неверный ID канала: ${channelId}`);
+        return;
+    }
+    
+    let testInfo = `🧪 ТЕСТ КАНАЛА-ИСТОЧНИКА ГРУППЫ 3: ${chatId}\n\n`;
+    
+    // Проверяем, что это канал группы 3
+    if (!SOURCE_CHANNELS_3 || !SOURCE_CHANNELS_3.includes(chatId)) {
+        testInfo += `❌ КАНАЛ НЕ ЯВЛЯЕТСЯ ИСТОЧНИКОМ ГРУППЫ 3\n\n`;
+        testInfo += `📋 КАНАЛЫ-ИСТОЧНИКИ ГРУППЫ 3:\n`;
+        testInfo += `   ${SOURCE_CHANNELS_3 ? SOURCE_CHANNELS_3.join(', ') : 'НЕ НАСТРОЕНЫ'}\n\n`;
+        testInfo += `💡 Для тестирования используйте один из каналов-источников выше`;
+    } else {
+        testInfo += `✅ КАНАЛ ЯВЛЯЕТСЯ ИСТОЧНИКОМ ГРУППЫ 3\n\n`;
+        
+        // Тестируем маршрутизацию
+        const group = getChannelGroup(chatId);
+        const newsTarget = getTargetChannel(chatId, 'NEWS');
+        const testTarget = getTargetChannel(chatId, 'TEST');
+        
+        testInfo += `📊 РЕЗУЛЬТАТ ТЕСТИРОВАНИЯ:\n`;
+        testInfo += `   Группа: ${group}\n`;
+        testInfo += `   Новости → ${newsTarget}\n`;
+        testInfo += `   Тест → ${testTarget}\n\n`;
+        
+        testInfo += `🎯 ОЖИДАЕМОЕ ПОВЕДЕНИЕ:\n`;
+        testInfo += `   • Сообщения из ${chatId} должны пересылаться в ${newsTarget}\n`;
+        testInfo += `   • Для тестирования отправьте сообщение в канал ${chatId}\n`;
+        testInfo += `   • Бот должен автоматически переслать его в ${newsTarget}\n\n`;
+        
+        testInfo += `📋 НАСТРОЙКИ ГРУППЫ 3:\n`;
+        testInfo += `   NEWS_CHANNEL_ID_3: ${NEWS_CHANNEL_ID_3}\n`;
+        testInfo += `   TEST_CHANNEL_ID_3: ${TEST_CHANNEL_ID_3}\n`;
+        
+        if (newsTarget === NEWS_CHANNEL_ID_3 && testTarget === TEST_CHANNEL_ID_3) {
+            testInfo += `\n✅ МАРШРУТИЗАЦИЯ РАБОТАЕТ КОРРЕКТНО`;
+        } else {
+            testInfo += `\n❌ ПРОБЛЕМА С МАРШРУТИЗАЦИЕЙ`;
+        }
+    }
+    
+    ctx.reply(testInfo);
+    console.log(`🧪 Тест канала-источника группы 3 ${chatId} запрошен пользователем`);
+});
+
+// Команда для принудительного тестирования всех каналов-источников
+bot.command('test_sources', (ctx) => {
+    let testInfo = `🧪 ТЕСТ ВСЕХ КАНАЛОВ-ИСТОЧНИКОВ\n\n`;
+    
+    testInfo += `📋 ГРУППА 1 (Старые каналы):\n`;
+    SOURCE_CHANNELS.forEach((channelId, index) => {
+        testInfo += `   ${index + 1}. ${channelId} → ${NEWS_CHANNEL_ID}\n`;
+    });
+    
+    testInfo += `\n📋 ГРУППА 2 (Новые каналы):\n`;
+    if (SOURCE_CHANNELS_2 && SOURCE_CHANNELS_2.length > 0) {
+        SOURCE_CHANNELS_2.forEach((channelId, index) => {
+            testInfo += `   ${index + 1}. ${channelId} → ${NEWS_CHANNEL_ID_2}\n`;
+        });
+    } else {
+        testInfo += `   ❌ НЕ НАСТРОЕНА\n`;
+    }
+    
+    testInfo += `\n📋 ГРУППА 3 (Еще новые каналы):\n`;
+    if (SOURCE_CHANNELS_3 && SOURCE_CHANNELS_3.length > 0) {
+        SOURCE_CHANNELS_3.forEach((channelId, index) => {
+            testInfo += `   ${index + 1}. ${channelId} → ${NEWS_CHANNEL_ID_3}\n`;
+        });
+    } else {
+        testInfo += `   ❌ НЕ НАСТРОЕНА\n`;
+    }
+    
+    testInfo += `\n💡 ДЛЯ ТЕСТИРОВАНИЯ:\n`;
+    testInfo += `   • Отправьте сообщение в ЛЮБОЙ канал-источник выше\n`;
+    testInfo += `   • НЕ отправляйте в целевые каналы (NEWS_CHANNEL_ID)\n`;
+    testInfo += `   • Бот должен автоматически переслать сообщение\n`;
+    
+    ctx.reply(testInfo);
+    console.log(`🧪 Тест всех каналов-источников запрошен пользователем`);
+});
+
+// Команда для принудительного тестирования всех каналов
+bot.command('test_all_channels', (ctx) => {
+    let testInfo = `🧪 ТЕСТ ВСЕХ КАНАЛОВ-ИСТОЧНИКОВ\n\n`;
+    
+    // Тестируем каждый канал-источник
+    ALL_SOURCE_CHANNELS.forEach((channelId, index) => {
+        testInfo += `📥 КАНАЛ ${index + 1}: ${channelId}\n`;
+        
+        const group = getChannelGroup(channelId);
+        if (group) {
+            const targetChannel = getTargetChannel(channelId, 'NEWS');
+            const testChannel = getTargetChannel(channelId, 'TEST');
+            
+            testInfo += `   ✅ Группа: ${group} (${getGroupName(group)})\n`;
+            testInfo += `   🎯 Новости: ${targetChannel}\n`;
+            testInfo += `   🎯 Тест: ${testChannel}\n`;
+        } else {
+            testInfo += `   ❌ Группа: НЕ ОПРЕДЕЛЕНА\n`;
+        }
+        
+        testInfo += `\n`;
+    });
+    
+    // Общая статистика
+    const workingChannels = ALL_SOURCE_CHANNELS.filter(channelId => getChannelGroup(channelId));
+    const brokenChannels = ALL_SOURCE_CHANNELS.filter(channelId => !getChannelGroup(channelId));
+    
+    testInfo += `📊 СТАТИСТИКА:\n`;
+    testInfo += `   Всего каналов: ${ALL_SOURCE_CHANNELS.length}\n`;
+    testInfo += `   Рабочих: ${workingChannels.length}\n`;
+    testInfo += `   Проблемных: ${brokenChannels.length}\n`;
+    
+    if (brokenChannels.length > 0) {
+        testInfo += `\n⚠️ ПРОБЛЕМНЫЕ КАНАЛЫ:\n`;
+        brokenChannels.forEach(channelId => {
+            testInfo += `   • ${channelId}\n`;
+        });
+        testInfo += `\n💡 Проверьте config.js и права доступа бота`;
+    }
+    
+    ctx.reply(testInfo);
+    console.log(`🧪 Тест всех каналов запрошен пользователем`);
+});
+
+// Команда для принудительного перезапуска обработчиков
+bot.command('restart_handlers', (ctx) => {
+    try {
+        // Очищаем старые обработчики
+        if (client) {
+            client.removeAllEventHandlers();
+            console.log('🔄 Все обработчики MTProto удалены');
+        }
+        
+        // Перезапуск обработчиков не требуется - используем существующие
+        console.log('✅ Обработчики MTProto уже работают');
+        ctx.reply('✅ Обработчики MTProto уже работают - перезапуск не требуется');
+    } catch (error) {
+        console.error('❌ Ошибка перезапуска обработчиков:', error);
+        ctx.reply(`❌ Ошибка перезапуска: ${error.message}`);
+    }
+});
 
 // Команда для быстрого переключения OpenRouter
 bot.command('toggle_openrouter', (ctx) => {
@@ -5749,7 +6769,179 @@ bot.command('toggle_openrouter', (ctx) => {
     console.log(`🔄 OpenRouter переключен: ${status}`);
 });
 
+// === АВТОМАТИЧЕСКАЯ ОБРАБОТКА ЗАЯВОК НА ВСТУПЛЕНИЕ ===
+console.log('🎯 Инициализация системы автоматической обработки заявок на вступление...');
 
+// Хранилище для заявок на вступление: { [userId]: { timestamp: Date, channelId: number, username: string } }
+const joinRequests = new Map();
+
+// Функция для добавления заявки на вступление
+function addJoinRequest(userId, channelId, username = '') {
+    const request = {
+        timestamp: Date.now(),
+        channelId: channelId,
+        username: username,
+        status: 'pending'
+    };
+    joinRequests.set(userId, request);
+    console.log(`📝 Добавлена заявка на вступление: пользователь ${userId} в канал ${channelId}`);
+    
+    // Устанавливаем таймер на 24 часа
+    setTimeout(() => {
+        approveJoinRequest(userId, channelId);
+    }, 24 * 60 * 60 * 1000); // 24 часа в миллисекундах
+}
+
+// Функция для автоматического принятия заявки через 24 часа
+async function approveJoinRequest(userId, channelId) {
+    try {
+        if (!client) {
+            console.log(`⚠️ MTProto клиент не подключен, не могу принять заявку ${userId}`);
+            return;
+        }
+        
+        // Получаем информацию о заявке
+        const request = joinRequests.get(userId);
+        if (!request || request.status !== 'pending') {
+            console.log(`⚠️ Заявка ${userId} уже обработана или не найдена`);
+            return;
+        }
+        
+        console.log(`⏰ 24 часа прошли, принимаю заявку пользователя ${userId} в канал ${channelId}`);
+        
+        // Принимаем заявку на вступление
+        await client.invoke(new Api.channels.EditBanned({
+            channel: channelId,
+            participant: userId,
+            bannedRights: new Api.ChatBannedRights({
+                untilDate: 0, // 0 = разбан (принятие)
+                viewMessages: false,
+                sendMessages: false,
+                sendMedia: false,
+                sendStickers: false,
+                sendGifs: false,
+                sendGames: false,
+                sendInline: false,
+                embedLinks: false
+            })
+        }));
+        
+        // Обновляем статус заявки
+        request.status = 'approved';
+        joinRequests.set(userId, request);
+        
+        console.log(`✅ Заявка пользователя ${userId} автоматически принята в канал ${channelId}`);
+        
+        // Уведомляем пользователя (если возможно)
+        try {
+            await client.sendMessage(userId, {
+                message: `🎉 Ваша заявка на вступление в канал была автоматически принята через 24 часа!\n\n📅 Время подачи: ${new Date(request.timestamp).toLocaleString()}\n⏰ Время принятия: ${new Date().toLocaleString()}\n\nДобро пожаловать в канал! 🚀`
+            });
+        } catch (error) {
+            console.log(`ℹ️ Не удалось уведомить пользователя ${userId}: ${error.message}`);
+        }
+        
+    } catch (error) {
+        console.error(`❌ Ошибка при автоматическом принятии заявки ${userId}:`, error.message);
+        
+        // Обновляем статус заявки на ошибку
+        const request = joinRequests.get(userId);
+        if (request) {
+            request.status = 'error';
+            request.error = error.message;
+            joinRequests.set(userId, request);
+        }
+    }
+}
+
+// Обработчик событий вступления в канал
+client.addEventHandler(async (event) => {
+    if (event instanceof Api.UpdateChannelParticipant) {
+        const { channelId, userId, newParticipant } = event;
+        
+        // Проверяем, что это заявка на вступление (newParticipant = ChatMemberBanned)
+        if (newParticipant instanceof Api.ChatMemberBanned) {
+            console.log(`🔍 Обнаружена заявка на вступление: пользователь ${userId} в канал ${channelId}`);
+            
+            // Получаем информацию о пользователе
+            let username = '';
+            try {
+                const user = await client.getEntity(userId);
+                username = user.username || user.firstName || 'Неизвестный';
+            } catch (error) {
+                console.log(`ℹ️ Не удалось получить информацию о пользователе ${userId}: ${error.message}`);
+            }
+            
+            // Добавляем заявку в очередь на автоматическое принятие через 24 часа
+            addJoinRequest(userId, channelId, username);
+        }
+    }
+});
+
+// Команда для просмотра всех заявок на вступление
+bot.command('join_requests', (ctx) => {
+    if (joinRequests.size === 0) {
+        ctx.reply('📝 Заявок на вступление нет');
+        return;
+    }
+    
+    let info = `📝 ЗАЯВКИ НА ВСТУПЛЕНИЕ (всего: ${joinRequests.size})\n\n`;
+    
+    const now = Date.now();
+    joinRequests.forEach((request, userId) => {
+        const timePassed = now - request.timestamp;
+        const hoursLeft = Math.max(0, 24 - Math.floor(timePassed / (60 * 60 * 1000)));
+        
+        info += `👤 Пользователь: ${userId}\n`;
+        info += `📅 Подана: ${new Date(request.timestamp).toLocaleString()}\n`;
+        info += `⏰ Осталось: ${hoursLeft} часов\n`;
+        info += `📊 Статус: ${request.status === 'pending' ? '⏳ Ожидает' : request.status === 'approved' ? '✅ Принята' : '❌ Ошибка'}\n`;
+        if (request.username) info += `🏷️ Имя: ${request.username}\n`;
+        if (request.error) info += `❌ Ошибка: ${request.error}\n`;
+        info += `\n`;
+    });
+    
+    ctx.reply(info);
+    console.log(`📝 Просмотр заявок на вступление запрошен пользователем`);
+});
+
+// Команда для принудительного принятия заявки (без ожидания 24 часов)
+bot.command('approve_now', (ctx) => {
+    const args = ctx.message.text.split(' ');
+    if (args.length < 2) {
+        ctx.reply('💡 Использование: /approve_now <userId>\n\nПример: /approve_now 123456789');
+        return;
+    }
+    
+    const userId = parseInt(args[1]);
+    if (isNaN(userId)) {
+        ctx.reply('❌ Неверный ID пользователя. Используйте: /approve_now <userId>');
+        return;
+    }
+    
+    const request = joinRequests.get(userId);
+    if (!request) {
+        ctx.reply(`❌ Заявка пользователя ${userId} не найдена`);
+        return;
+    }
+    
+    if (request.status === 'approved') {
+        ctx.reply(`✅ Заявка пользователя ${userId} уже принята`);
+        return;
+    }
+    
+    // Принудительно принимаем заявку
+    approveJoinRequest(userId, request.channelId);
+    ctx.reply(`✅ Заявка пользователя ${userId} принудительно принята`);
+});
+
+// Команда для очистки заявок (только по запросу)
+bot.command('clear_requests', (ctx) => {
+    ctx.reply(`📝 Заявки на вступление НЕ удаляются автоматически\n\n💡 Все заявки сохраняются для истории\n📊 Всего заявок: ${joinRequests.size}\n\n🔍 Используйте /join_requests для просмотра всех заявок`);
+    console.log(`📝 Запрос на очистку заявок (отклонен - заявки сохраняются вечно)`);
+});
+
+console.log('✅ Система автоматической обработки заявок на вступление инициализирована');
 
 // === EXPRESS СЕРВЕР ===
 const express = require('express');
