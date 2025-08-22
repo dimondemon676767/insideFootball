@@ -43,3 +43,4 @@ console.log('📱 КОМАНДЫ БОТА:');
 console.log('   /test_sources - показать все каналы-источники');
 console.log('   /test_group3 - тест группы 3');
 console.log('   /restart_handlers - перезапуск обработчиков');
+

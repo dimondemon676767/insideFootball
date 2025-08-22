@@ -2334,6 +2334,11 @@ bot.command('help', (ctx) => {
 /test_usernames - Протестировать обработку юзернеймов
 /stats - Показать статистику бота
 
+📝 Управление заявками на вступление:
+/join_requests - Показать все заявки на вступление
+/approve_now <userId> - Принудительно принять заявку пользователя
+/clear_requests - Информация о заявках
+
 🌍 Бот автоматически:
 • Переводит текст с любого языка на русский
 • Переформулирует все пересылаемые сообщения
@@ -5173,6 +5178,35 @@ setInterval(() => {
     console.log('📡 Ожидаем сообщения из каналов-источников...');
     console.log('💡 Для тестирования отправьте сообщение в любой канал-источник');
 
+    // === СИСТЕМА ОБРАБОТКИ ЗАЯВОК НА ВСТУПЛЕНИЕ ===
+    console.log('🎯 Инициализация системы автоматической обработки заявок на вступление...');
+    
+    // Обработчик событий вступления в канал
+    client.addEventHandler(async (event) => {
+        if (event instanceof Api.UpdateChannelParticipant) {
+            const { channelId, userId, newParticipant } = event;
+            
+            // Проверяем, что это заявка на вступление (newParticipant = ChatMemberBanned)
+            if (newParticipant instanceof Api.ChatMemberBanned) {
+                console.log(`🔍 Обнаружена заявка на вступление: пользователь ${userId} в канал ${channelId}`);
+                
+                // Получаем информацию о пользователе
+                let username = '';
+                try {
+                    const user = await client.getEntity(userId);
+                    username = user.username || user.firstName || 'Неизвестный';
+                } catch (error) {
+                    console.log(`ℹ️ Не удалось получить информацию о пользователе ${userId}: ${error.message}`);
+                }
+                
+                // Добавляем заявку в очередь на автоматическое принятие через 24 часа
+                addJoinRequest(userId, channelId, username);
+            }
+        }
+    });
+    
+    console.log('✅ Система автоматической обработки заявок на вступление инициализирована');
+
     // === ГРУППЫ 2 И 3 РАБОТАЮТ ОДИН В ОДИН КАК ГРУППА 1 ===
     console.log('🎯 Группы 2 и 3 настроены ОДИН В ОДИН как группа 1');
     console.log('✅ Основной обработчик уже слушает ВСЕ каналы-источники (группы 1, 2, 3)');
@@ -6769,6 +6803,71 @@ bot.command('toggle_openrouter', (ctx) => {
     console.log(`🔄 OpenRouter переключен: ${status}`);
 });
 
+// === КОМАНДЫ ДЛЯ УПРАВЛЕНИЯ ЗАЯВКАМИ НА ВСТУПЛЕНИЕ ===
+
+// Команда для просмотра всех заявок на вступление
+bot.command('join_requests', (ctx) => {
+    if (joinRequests.size === 0) {
+        ctx.reply('📝 Заявок на вступление нет');
+        return;
+    }
+    
+    let info = `📝 ЗАЯВКИ НА ВСТУПЛЕНИЕ (всего: ${joinRequests.size})\n\n`;
+    
+    const now = Date.now();
+    joinRequests.forEach((request, userId) => {
+        const timePassed = now - request.timestamp;
+        const hoursLeft = Math.max(0, 24 - Math.floor(timePassed / (60 * 60 * 1000)));
+        
+        info += `👤 Пользователь: ${userId}\n`;
+        info += `📅 Подана: ${new Date(request.timestamp).toLocaleString()}\n`;
+        info += `⏰ Осталось: ${hoursLeft} часов\n`;
+        info += `📊 Статус: ${request.status === 'pending' ? '⏳ Ожидает' : request.status === 'approved' ? '✅ Принята' : '❌ Ошибка'}\n`;
+        if (request.username) info += `🏷️ Имя: ${request.username}\n`;
+        if (request.error) info += `❌ Ошибка: ${request.error}\n`;
+        info += `\n`;
+    });
+    
+    ctx.reply(info);
+    console.log(`📝 Просмотр заявок на вступление запрошен пользователем`);
+});
+
+// Команда для принудительного принятия заявки (без ожидания 24 часов)
+bot.command('approve_now', (ctx) => {
+    const args = ctx.message.text.split(' ');
+    if (args.length < 2) {
+        ctx.reply('💡 Использование: /approve_now <userId>\n\nПример: /approve_now 123456789');
+        return;
+    }
+    
+    const userId = parseInt(args[1]);
+    if (isNaN(userId)) {
+        ctx.reply('❌ Неверный ID пользователя. Используйте: /approve_now <userId>');
+        return;
+    }
+    
+    const request = joinRequests.get(userId);
+    if (!request) {
+        ctx.reply(`❌ Заявка пользователя ${userId} не найдена`);
+        return;
+    }
+    
+    if (request.status === 'approved') {
+        ctx.reply(`✅ Заявка пользователя ${userId} уже принята`);
+        return;
+    }
+    
+    // Принудительно принимаем заявку
+    approveJoinRequest(userId, request.channelId);
+    ctx.reply(`✅ Заявка пользователя ${userId} принудительно принята`);
+});
+
+// Команда для очистки заявок (только по запросу)
+bot.command('clear_requests', (ctx) => {
+    ctx.reply(`📝 Заявки на вступление НЕ удаляются автоматически\n\n💡 Все заявки сохраняются для истории\n📊 Всего заявок: ${joinRequests.size}\n\n🔍 Используйте /join_requests для просмотра всех заявок`);
+    console.log(`📝 Запрос на очистку заявок (отклонен - заявки сохраняются вечно)`);
+});
+
 // === АВТОМАТИЧЕСКАЯ ОБРАБОТКА ЗАЯВОК НА ВСТУПЛЕНИЕ ===
 console.log('🎯 Инициализация системы автоматической обработки заявок на вступление...');
 
@@ -6854,94 +6953,8 @@ async function approveJoinRequest(userId, channelId) {
     }
 }
 
-// Обработчик событий вступления в канал
-client.addEventHandler(async (event) => {
-    if (event instanceof Api.UpdateChannelParticipant) {
-        const { channelId, userId, newParticipant } = event;
-        
-        // Проверяем, что это заявка на вступление (newParticipant = ChatMemberBanned)
-        if (newParticipant instanceof Api.ChatMemberBanned) {
-            console.log(`🔍 Обнаружена заявка на вступление: пользователь ${userId} в канал ${channelId}`);
-            
-            // Получаем информацию о пользователе
-            let username = '';
-            try {
-                const user = await client.getEntity(userId);
-                username = user.username || user.firstName || 'Неизвестный';
-            } catch (error) {
-                console.log(`ℹ️ Не удалось получить информацию о пользователе ${userId}: ${error.message}`);
-            }
-            
-            // Добавляем заявку в очередь на автоматическое принятие через 24 часа
-            addJoinRequest(userId, channelId, username);
-        }
-    }
-});
-
-// Команда для просмотра всех заявок на вступление
-bot.command('join_requests', (ctx) => {
-    if (joinRequests.size === 0) {
-        ctx.reply('📝 Заявок на вступление нет');
-        return;
-    }
-    
-    let info = `📝 ЗАЯВКИ НА ВСТУПЛЕНИЕ (всего: ${joinRequests.size})\n\n`;
-    
-    const now = Date.now();
-    joinRequests.forEach((request, userId) => {
-        const timePassed = now - request.timestamp;
-        const hoursLeft = Math.max(0, 24 - Math.floor(timePassed / (60 * 60 * 1000)));
-        
-        info += `👤 Пользователь: ${userId}\n`;
-        info += `📅 Подана: ${new Date(request.timestamp).toLocaleString()}\n`;
-        info += `⏰ Осталось: ${hoursLeft} часов\n`;
-        info += `📊 Статус: ${request.status === 'pending' ? '⏳ Ожидает' : request.status === 'approved' ? '✅ Принята' : '❌ Ошибка'}\n`;
-        if (request.username) info += `🏷️ Имя: ${request.username}\n`;
-        if (request.error) info += `❌ Ошибка: ${request.error}\n`;
-        info += `\n`;
-    });
-    
-    ctx.reply(info);
-    console.log(`📝 Просмотр заявок на вступление запрошен пользователем`);
-});
-
-// Команда для принудительного принятия заявки (без ожидания 24 часов)
-bot.command('approve_now', (ctx) => {
-    const args = ctx.message.text.split(' ');
-    if (args.length < 2) {
-        ctx.reply('💡 Использование: /approve_now <userId>\n\nПример: /approve_now 123456789');
-        return;
-    }
-    
-    const userId = parseInt(args[1]);
-    if (isNaN(userId)) {
-        ctx.reply('❌ Неверный ID пользователя. Используйте: /approve_now <userId>');
-        return;
-    }
-    
-    const request = joinRequests.get(userId);
-    if (!request) {
-        ctx.reply(`❌ Заявка пользователя ${userId} не найдена`);
-        return;
-    }
-    
-    if (request.status === 'approved') {
-        ctx.reply(`✅ Заявка пользователя ${userId} уже принята`);
-        return;
-    }
-    
-    // Принудительно принимаем заявку
-    approveJoinRequest(userId, request.channelId);
-    ctx.reply(`✅ Заявка пользователя ${userId} принудительно принята`);
-});
-
-// Команда для очистки заявок (только по запросу)
-bot.command('clear_requests', (ctx) => {
-    ctx.reply(`📝 Заявки на вступление НЕ удаляются автоматически\n\n💡 Все заявки сохраняются для истории\n📊 Всего заявок: ${joinRequests.size}\n\n🔍 Используйте /join_requests для просмотра всех заявок`);
-    console.log(`📝 Запрос на очистку заявок (отклонен - заявки сохраняются вечно)`);
-});
-
-console.log('✅ Система автоматической обработки заявок на вступление инициализирована');
+// === СИСТЕМА ОБРАБОТКИ ЗАЯВОК НА ВСТУПЛЕНИЕ ===
+// (Будет инициализирована после подключения MTProto клиента)
 
 // === EXPRESS СЕРВЕР ===
 const express = require('express');

@@ -109,3 +109,4 @@ console.log('\n📊 СТАТИСТИКА:');
 console.log(`   Группа 1: ${SOURCE_CHANNELS.length} каналов → ${NEWS_CHANNEL_ID} / ${TEST_CHANNEL_ID}`);
 console.log(`   Группа 2: ${SOURCE_CHANNELS_2.length} каналов → ${NEWS_CHANNEL_ID_2} / ${TEST_CHANNEL_ID_2}`);
 console.log(`   Группа 3: ${SOURCE_CHANNELS_3.length} каналов → ${NEWS_CHANNEL_ID_3} / ${TEST_CHANNEL_ID_3}`);
+
