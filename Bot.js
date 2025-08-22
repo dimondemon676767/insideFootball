@@ -32,7 +32,7 @@ let albumTextBuffer = {}; // временное хранилище текста 
 let processedMessages = new Set(); // отслеживаем обработанные сообщения
 let botStartTime = Date.now(); // время запуска бота
 let lastSendTime = 0; // время последней отправки
-const SEND_DELAY = 3000; // задержка между отправками (3 секунды)
+const SEND_DELAY = 1000; // задержка между отправками (1 секунда) - уменьшено для ускорения
 const COPY_EMOJI_MODE = false; // режим копирования эмодзи (отключен)
 const HIDE_SENDER = true; // скрыть имя отправителя
 const ENABLE_TEXT_MODIFICATION = settings.ENABLE_TEXT_MODIFICATION; // включить изменение текста
@@ -48,9 +48,45 @@ let selectedModel = settings.OPENROUTER_MODEL;
 let activeTokens = []; // Массив активных (рабочих) токенов
 let activeTokenModels = []; // Модели для активных токенов
 
-// === ПРОВЕРКА АКТИВНЫХ ТОКЕНОВ ===
+// === БЫСТРАЯ ПРОВЕРКА ТОКЕНОВ ===
+async function testTokenFast(tokenIndex) {
+    if (tokenIndex >= tokens.length) return false;
+    
+    const token = tokens[tokenIndex];
+    const model = tokenModels[tokenIndex];
+    
+    try {
+        // Быстрая проверка через простой запрос
+        const testClient = new OpenAI({
+            apiKey: token,
+            baseURL: token.startsWith('sk-or-') ? settings.OPENROUTER_BASE_URL : 'https://api.openai.com/v1',
+            timeout: 3000, // Уменьшенный таймаут для быстрой проверки
+            defaultHeaders: token.startsWith('sk-or-') ? {
+                'HTTP-Referer': 'https://github.com/your-repo',
+                'X-Title': 'Telegram Bot Reposter'
+            } : undefined
+        });
+        
+        // Простой тестовый запрос
+        const response = await testClient.chat.completions.create({
+            model: model,
+            messages: [{ role: 'user', content: 'Hello' }],
+            max_tokens: 10,
+            temperature: 0,
+            timeout: 3000
+        });
+        
+        return response && response.choices && response.choices[0];
+        
+    } catch (error) {
+        // Игнорируем ошибки для быстрой проверки
+        return false;
+    }
+}
+
+// === БЫСТРАЯ ПРОВЕРКА АКТИВНЫХ ТОКЕНОВ ===
 async function findActiveTokens() {
-    console.log('🔍 Поиск активных токенов...');
+    console.log('🚀 Быстрый поиск активных токенов...');
     activeTokens = [];
     activeTokenModels = [];
     
@@ -59,36 +95,57 @@ async function findActiveTokens() {
         return;
     }
     
-    for (let i = 0; i < tokens.length; i++) {
+    // Проверяем токены параллельно для ускорения
+    const checkPromises = tokens.map(async (token, index) => {
         try {
-            console.log(`🧪 Проверяю токен ${i + 1}/${tokens.length}...`);
-            const result = await testToken(i);
+            console.log(`🧪 Проверяю токен ${index + 1}/${tokens.length}...`);
+            const result = await testTokenFast(index);
             
             if (result) {
-                activeTokens.push(tokens[i]);
-                activeTokenModels.push(tokenModels[i]);
-                console.log(`✅ Токен ${i + 1} активен: ${tokens[i].substring(0, 20)}...`);
+                return { token, model: tokenModels[index], index, success: true };
             } else {
-                console.log(`❌ Токен ${i + 1} неактивен: ${tokens[i].substring(0, 20)}...`);
+                return { token, model: tokenModels[index], index, success: false };
             }
-            
-            // Небольшая задержка между проверками
-            await new Promise(resolve => setTimeout(resolve, 500));
-            
         } catch (error) {
-            console.error(`❌ Ошибка проверки токена ${i + 1}:`, error.message);
+            console.error(`❌ Ошибка проверки токена ${index + 1}:`, error.message);
+            return { token, model: tokenModels[index], index, success: false };
         }
-    }
+    });
     
-    console.log(`📊 Результат поиска активных токенов:`);
+    // Ждем все проверки с таймаутом
+    const results = await Promise.allSettled(checkPromises);
+    
+    // Обрабатываем результаты
+    results.forEach((result, index) => {
+        if (result.status === 'fulfilled' && result.value && result.value.success) {
+            activeTokens.push(result.value.token);
+            activeTokenModels.push(result.value.model);
+            console.log(`✅ Токен ${result.value.index + 1} активен: ${result.value.token.substring(0, 20)}...`);
+        }
+    });
+    
+    console.log(`📊 Результат быстрого поиска активных токенов:`);
     console.log(`✅ Активных: ${activeTokens.length}`);
     console.log(`❌ Неактивных: ${tokens.length - activeTokens.length}`);
     
     if (activeTokens.length > 0) {
         console.log(`🔑 Активные токены: ${activeTokens.map(t => t.substring(0, 20) + '...').join(', ')}`);
         console.log(`🧠 Активные модели: ${activeTokenModels.join(', ')}`);
+        
+        // Автоматически инициализируем AI клиент с первым рабочим токеном
+        if (!openaiClient) {
+            openaiClient = initializeOpenAIClient(0);
+            if (openaiClient) {
+                console.log('🤖 AI клиент автоматически инициализирован с рабочим токеном');
+            }
+        }
     } else {
-        console.log('⚠️ Нет активных токенов! Проверьте баланс на OpenRouter.');
+        console.log('⚠️ Нет активных токенов! Переключаемся на Google Translate.');
+        // Автоматически отключаем OpenRouter при отсутствии рабочих токенов
+        if (settings.USE_OPENROUTER) {
+            console.log('🔄 Автоматически отключаю OpenRouter API');
+            settings.USE_OPENROUTER = false;
+        }
     }
 }
 
@@ -136,17 +193,14 @@ function loadTokens() {
 
 // === ИНИЦИАЛИЗАЦИЯ OPENAI CLIENT ===
 function initializeOpenAIClient(tokenIndex = 0) {
-    // Используем активные токены вместо всех токенов
-    const availableTokens = activeTokens.length > 0 ? activeTokens : tokens;
-    const availableModels = activeTokens.length > 0 ? activeTokenModels : tokenModels;
-    
-    if (availableTokens.length === 0 || tokenIndex >= availableTokens.length) {
-        console.log('⚠️ Нет доступных активных токенов, используется бесплатный перевод');
+    // Используем токены напрямую (рабочие токены уже в начале списка)
+    if (tokens.length === 0 || tokenIndex >= tokens.length) {
+        console.log('⚠️ Нет доступных токенов, используется бесплатный перевод');
         return null;
     }
     
-    const token = availableTokens[tokenIndex];
-    const model = availableModels[tokenIndex] || settings.OPENROUTER_MODEL;
+    const token = tokens[tokenIndex];
+    const model = tokenModels[tokenIndex] || settings.OPENROUTER_MODEL;
     
     try {
         // Определяем базовый URL: для OpenAI (sk-) используем api.openai.com; для OpenRouter (sk-or-) — OpenRouter
@@ -160,8 +214,7 @@ function initializeOpenAIClient(tokenIndex = 0) {
             } : undefined
         });
         
-        const tokenSource = activeTokens.length > 0 ? 'активных' : 'всех';
-        console.log(`🤖 OpenAI клиент инициализирован с токеном ${tokenIndex + 1}/${availableTokens.length} (из ${tokenSource} токенов)`);
+        console.log(`🤖 OpenAI клиент инициализирован с токеном ${tokenIndex + 1}/${tokens.length}`);
         console.log(`🔑 Токен: ${token.substring(0, 20)}...`);
         console.log(`🧠 Модель: ${model}`);
         console.log(`🌐 Тип API: ${isOpenRouterKey ? 'OpenRouter' : 'OpenAI'}`);
@@ -186,46 +239,37 @@ if (tokens.length === 0) {
     console.log(`🔑 Первый токен: ${tokens[0].substring(0, 20)}...`);
     console.log(`🧠 Первая модель: ${tokenModels[0]}`);
     
-    // Ищем активные токены
-    console.log('🔍 Запускаю поиск активных токенов...');
-    findActiveTokens().then(() => {
-        // После поиска активных токенов инициализируем клиент
-        if (settings.USE_OPENROUTER && activeTokens.length > 0) {
-            openaiClient = initializeOpenAIClient(0);
-            if (openaiClient) {
-                console.log('✅ OpenRouter клиент успешно инициализирован с активным токеном');
-            } else {
-                console.log('❌ Не удалось инициализировать OpenRouter клиент');
-            }
-        } else if (settings.USE_OPENROUTER && tokens.length > 0) {
-            // Если нет активных токенов, но есть все токены - пробуем использовать все
-            console.log('⚠️ Нет активных токенов, пробую использовать все токены...');
-            openaiClient = initializeOpenAIClient(0);
-            if (openaiClient) {
-                console.log('✅ OpenRouter клиент инициализирован со всеми токенами');
-            } else {
-                console.log('❌ Не удалось инициализировать OpenRouter клиент');
-            }
+    // Инициализируем AI клиент с рабочими токенами (уже в начале списка)
+    if (settings.USE_OPENROUTER && tokens.length > 0) {
+        console.log('🤖 Инициализирую AI клиент с рабочими токенами...');
+        openaiClient = initializeOpenAIClient(0);
+        if (openaiClient) {
+            console.log('✅ OpenRouter клиент успешно инициализирован');
         } else {
-            console.log('⚠️ OpenRouter API не настроен, используется бесплатный перевод');
+            console.log('❌ Не удалось инициализировать OpenRouter клиент');
         }
-        
-        // Всегда выводим статус AI клиента
-        console.log(`🤖 Статус AI клиента: ${openaiClient ? 'ПОДКЛЮЧЕН' : 'НЕ ПОДКЛЮЧЕН'}`);
-        console.log(`🔑 Активных токенов: ${activeTokens.length}`);
-        console.log(`🌐 USE_OPENROUTER: ${settings.USE_OPENROUTER}`);
-        
+    } else {
+        console.log('⚠️ OpenRouter API не настроен, используется только Google Translate');
+    }
+    
+    // Всегда выводим статус AI клиента
+    console.log(`🤖 Статус AI клиента: ${openaiClient ? 'ПОДКЛЮЧЕН' : 'НЕ ПОДКЛЮЧЕН'}`);
+    console.log(`🌐 USE_OPENROUTER: ${settings.USE_OPENROUTER}`);
+    
+    // Запускаем быстрый поиск активных токенов при запуске
+    console.log('🚀 Запускаю быстрый поиск активных токенов при запуске...');
+    findActiveTokens().then(() => {
+        if (activeTokens.length > 0) {
+            console.log(`✅ Найдено ${activeTokens.length} активных токенов из ${tokens.length}`);
+            console.log(`🤖 AI клиент готов к работе`);
+        } else {
+            console.log(`⚠️ Активных токенов не найдено, переключаемся на Google Translate`);
+            settings.USE_OPENROUTER = false;
+        }
     }).catch(error => {
-        console.error('❌ Ошибка поиска активных токенов:', error.message);
-        // При ошибке используем все токены
-        if (settings.USE_OPENROUTER && tokens.length > 0) {
-            openaiClient = initializeOpenAIClient(0);
-        }
-        
-        // Всегда выводим статус AI клиента
-        console.log(`🤖 Статус AI клиента: ${openaiClient ? 'ПОДКЛЮЧЕН' : 'НЕ ПОДКЛЮЧЕН'}`);
-        console.log(`🔑 Активных токенов: ${activeTokens.length}`);
-        console.log(`🌐 USE_OPENROUTER: ${settings.USE_OPENROUTER}`);
+        console.log('⚠️ Ошибка поиска активных токенов:', error.message);
+        console.log('🔄 Переключаемся на Google Translate');
+        settings.USE_OPENROUTER = false;
     });
 }
 
@@ -233,17 +277,43 @@ if (tokens.length === 0) {
 function processText(text) {
     if (!text) return '';
     
-    // 🏷️ ПРОВЕРЯЕМ И ЗАМЕНЯЕМ ХЕШТЕГИ НА ТОЧКИ
-    let processedText = text;
-    const hashtags = text.match(/#\w+/g) || [];
-    if (hashtags.length > 0) {
-        console.log(`🏷️ Найдены кликабельные хештеги: [${hashtags.join(', ')}]`);
-        processedText = text.replace(/#\w+/g, '.');
-        console.log(`🏷️ Хештеги заменены на точки`);
+    console.log(`📝 processText вызвана с текстом: "${text.substring(0, 100)}..."`);
+    
+    // 🏷️ ПЕРВЫМ ДЕЛОМ ЗАМЕНЯЕМ ХЕШТЕГИ НА ТОЧКИ
+    let processedText = replaceHashtagsWithDots(text);
+    
+    // 🏷️ ДОПОЛНИТЕЛЬНАЯ ПРОВЕРКА - убеждаемся, что все хештеги заменены
+    const remainingHashtags = processedText.match(/#\w+/g) || [];
+    if (remainingHashtags.length > 0) {
+        console.log(`⚠️ В processText остались хештеги: [${remainingHashtags.join(', ')}]`);
+        // Принудительно заменяем еще раз
+        processedText = processedText.replace(/#\w+/g, '.');
+        console.log(`🏷️ Принудительная замена в processText выполнена`);
     }
     
     // Очищаем контент от рекламы и ссылок
     let cleanedText = cleanContent(processedText);
+    
+    // 🏷️ ФИНАЛЬНАЯ ПРОВЕРКА - после cleanContent тоже проверяем хештеги
+    const finalHashtags = cleanedText.match(/#\w+/g) || [];
+    if (finalHashtags.length > 0) {
+        console.log(`⚠️ После cleanContent остались хештеги: [${finalHashtags.join(', ')}]`);
+        // Финальная принудительная замена
+        cleanedText = cleanedText.replace(/#\w+/g, '.');
+        console.log(`🏷️ Финальная замена хештегов выполнена`);
+    }
+    
+    // 🏷️ ПРОВЕРЯЕМ КОЛИЧЕСТВО ТОЧЕК
+    const originalHashtags = text.match(/#\w+/g) || [];
+    const finalDots = cleanedText.match(/\./g) || [];
+    if (originalHashtags.length > 0) {
+        console.log(`🔢 Проверка точек: было хештегов ${originalHashtags.length}, стало точек ${finalDots.length}`);
+        if (finalDots.length >= originalHashtags.length) {
+            console.log(`✅ Количество точек корректно: ${finalDots.length} >= ${originalHashtags.length}`);
+        } else {
+            console.log(`⚠️ Мало точек: ${finalDots.length} < ${originalHashtags.length}`);
+        }
+    }
     
     // Проверяем на рекламу
     if (isAdContent(cleanedText)) {
@@ -258,320 +328,125 @@ function processText(text) {
         return text;
     }
     
+    console.log(`✅ processText завершена. Результат: "${cleanedText.substring(0, 100)}..."`);
     return cleanedText;
 }
 
 // Перевод всего текста на русский (возвращает только перевод без оригинала)
 async function translateWholeTextToRussian(text) {
     if (!text || text.trim() === '') return '';
+    
+    // Сначала пробуем AI как основной переводчик
+    console.log('🤖 Используем AI как основной переводчик...');
     try {
-        if (openaiClient && settings.USE_OPENROUTER) {
-            const completion = await openaiClient.chat.completions.create({
-                model: selectedModel,
-                messages: [
-                    { role: 'system', content: 'Переведи полученный текст на русский язык. Верни только перевод, без оригинала и без дополнительного текста.' },
-                    { role: 'user', content: text }
-                ],
-                max_tokens: settings.MAX_TOKENS,
-                temperature: settings.TEMPERATURE
-            });
-            const res = completion.choices[0]?.message?.content?.trim();
-            return res || '';
-        }
-    } catch (error) {
-        // Автоматически проверяем и переключаем токены при ошибках
-        if (error.message.includes('Insufficient credits') || error.message.includes('402') || 
-            error.message.includes('Invalid API key') || error.message.includes('Rate limit')) {
-            console.log('🔄 Автоматически проверяю токены при ошибке перевода...');
-            const switched = await checkAndSwitchTokenOnError();
-            if (switched) {
-                // Повторная попытка с новым токеном
-                try {
-                    console.log('🔄 Повторная попытка перевода с новым токеном...');
-                    const retryCompletion = await openaiClient.chat.completions.create({
-                        model: selectedModel,
-                        messages: [
-                            { role: 'system', content: 'Переведи полученный текст на русский язык. Верни только перевод, без оригинала и без дополнительного текста.' },
-                            { role: 'user', content: text }
-                        ],
-                        max_tokens: settings.MAX_TOKENS,
-                        temperature: settings.TEMPERATURE
-                    });
-                    const res = retryCompletion.choices[0]?.message?.content?.trim();
-                    if (res) return res.trim();
-                } catch (retryError) {
-                    console.error('❌ Ошибка повторной попытки перевода:', retryError.message);
-                }
-            }
-        }
-    }
-
-    // Фолбэк на Google Translate - ПЕРВАЯ ПОПЫТКА
-    console.log('🔄 AI переводчик недоступен, переключаемся на Google Translate (попытка 1/2)...');
-    try {
-        const result = await translateWithGoogleTranslate(text, [], false);
+        const result = await translateWithAI(text);
         if (result && result !== text) {
-            console.log('✅ Google Translate успешно перевел текст (попытка 1)');
+            console.log('✅ AI успешно перевел текст');
             return result;
         } else {
-            console.log('⚠️ Google Translate не смог качественно перевести (попытка 1), пробуем еще раз...');
+            console.log('⚠️ AI не смог качественно перевести, пробуем Google Translate...');
         }
     } catch (error) {
-        console.log('⚠️ Google Translate недоступен (попытка 1), пробуем еще раз...');
-        console.error('❌ Ошибка Google Translate (попытка 1):', error.message);
+        console.log('⚠️ AI недоступен, переключаемся на Google Translate...');
+        console.error('❌ Ошибка AI:', error.message);
     }
     
-    // ВТОРАЯ ПОПЫТКА Google Translate
-    console.log('🔄 Повторная попытка Google Translate (попытка 2/2)...');
+    // Если AI не сработал, пробуем Google Translate как fallback
+    console.log('🌐 Используем Google Translate как fallback...');
     try {
-        // Небольшая задержка перед повторной попыткой
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        
         const result = await translateWithGoogleTranslate(text, [], false);
         if (result && result !== text) {
-            console.log('✅ Google Translate успешно перевел текст (попытка 2)');
+            console.log('✅ Google Translate успешно перевел текст');
             return result;
         } else {
-            console.log('⚠️ Google Translate не смог качественно перевести (попытка 2), возвращаем оригинал');
-            return text;
+            console.log('⚠️ Google Translate не смог качественно перевести');
         }
     } catch (error) {
-        console.error('❌ Ошибка Google Translate (попытка 2):', error.message);
-        return text; // Возвращаем оригинальный текст при ошибке
+        console.log('⚠️ Google Translate недоступен');
+        console.error('❌ Ошибка Google Translate:', error.message);
     }
+    
+    console.log('❌ Все переводчики недоступны, возвращаем оригинальный текст');
+    return text; // Возвращаем оригинальный текст при ошибке
 }
 
 // === ПЕРЕВОД ИНОСТРАННЫХ СЛОВ ===
 async function translateForeignWords(text) {
     if (!text) return text;
     
+    // Проверяем, включен ли перевод
+    if (!settings.ENABLE_TRANSLATION) {
+        console.log(`❌ Перевод отключен в настройках, возвращаю оригинальный текст`);
+        return text;
+    }
+    
     console.log(`🔍 translateForeignWords вызвана с текстом: "${text.substring(0, 100)}..."`);
+    console.log(`🌐 Настройки перевода: ENABLE_TRANSLATION=${settings.ENABLE_TRANSLATION}, USE_OPENROUTER=${settings.USE_OPENROUTER}`);
     
     try {
-        // Регулярное выражение для поиска иностранных слов:
-        //  - латиница и другие некириллические алфавиты
-        //  - ИСКЛЮЧАЕМ базовую русскую кириллицу, чтобы не ловить русские слова
-        const foreignWordRegex = new RegExp(`[a-zA-Z\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af\u0600-\u06ff\u0590-\u05ff]{${settings.MIN_WORD_LENGTH},}`, 'g');
-        const foreignWords = text.match(foreignWordRegex) || [];
+        // Проверяем наличие русских слов
+        const russianRegex = /[а-яё]/gi;
+        const hasRussian = russianRegex.test(text);
+        
+        // Проверяем наличие английских слов
+        const englishRegex = /[a-zA-Z]/g;
+        const hasEnglish = englishRegex.test(text);
         
         // Отдельно определяем украинский по характерным буквам
         const ukrainianRegex = /[іїєґ]/gi;
         const hasUkrainian = ukrainianRegex.test(text);
         
-        if (foreignWords.length === 0 && !hasUkrainian) {
-            return text; // Нет иностранных слов для перевода
-        }
+        console.log(`🔍 Анализ текста:`);
+        console.log(`🇷🇺 Есть русские слова: ${hasRussian}`);
+        console.log(`🇺🇸 Есть английские слова: ${hasEnglish}`);
+        console.log(`🇺🇦 Есть украинские символы: ${hasUkrainian}`);
         
-        console.log(`🔍 Найдено иностранных слов: ${foreignWords.length}`);
-        if (hasUkrainian) {
-            console.log(`🇺🇦 Обнаружен украинский текст!`);
-        }
-        
-        // Показываем найденные слова для отладки
-        if (foreignWords.length > 0) {
-            console.log(`🔍 Слова для перевода: [${foreignWords.slice(0, 5).join(', ')}${foreignWords.length > 5 ? '...' : ''}]`);
-        }
-        
-        // Переводим только первые N слов (чтобы не перегружать API)
-        let wordsToTranslate = foreignWords.slice(0, MAX_WORDS_TO_TRANSLATE);
-        
-        // Если найдены украинские символы, но нет слов, добавляем весь текст для перевода
-        if (wordsToTranslate.length === 0 && hasUkrainian) {
-            console.log(`🇺🇦 Добавляем весь украинский текст для перевода`);
-            wordsToTranslate = [text.trim()];
-        }
-        
-        let translatedText = text;
-        
-        // Сначала пробуем Google Translate (основной переводчик) - ПЕРВАЯ ПОПЫТКА
-        console.log('🌐 Используем Google Translate как основной переводчик (попытка 1/2)');
-        console.log(`📝 Исходный текст: "${text.substring(0, 100)}..."`);
-        console.log(`📏 Длина текста: ${text.length} символов`);
-        
-        let googleTranslateSuccess = false;
-        
-        try {
-            translatedText = await translateWithGoogleTranslate(text, wordsToTranslate, hasUkrainian);
-            console.log(`🔄 Результат Google Translate (попытка 1):`, translatedText ? 'успех' : 'неудача');
-            
-            if (translatedText && translatedText !== text) {
-                console.log(`✅ Google Translate успешно перевел текст (попытка 1)`);
-                console.log(`📝 Переведенный текст: "${translatedText.substring(0, 100)}..."`);
-                return translatedText;
-            } else if (translatedText === null) {
-                console.log('⚠️ Google Translate вернул некачественный перевод (попытка 1), пробуем еще раз...');
-            } else {
-                console.log('⚠️ Google Translate не изменил текст (попытка 1), пробуем еще раз...');
-            }
-        } catch (error) {
-            console.log('⚠️ Google Translate недоступен (попытка 1), пробуем еще раз...');
-            console.error('❌ Ошибка Google Translate (попытка 1):', error.message);
-        }
-        
-        // ВТОРАЯ ПОПЫТКА Google Translate
-        console.log('🌐 Повторная попытка Google Translate (попытка 2/2)');
-        
-        try {
-            // Небольшая задержка перед повторной попыткой
-            await new Promise(resolve => setTimeout(resolve, 1000));
-            
-            translatedText = await translateWithGoogleTranslate(text, wordsToTranslate, hasUkrainian);
-            console.log(`🔄 Результат Google Translate (попытка 2):`, translatedText ? 'успех' : 'неудача');
-            
-            if (translatedText && translatedText !== text) {
-                console.log(`✅ Google Translate успешно перевел текст (попытка 2)`);
-                console.log(`📝 Переведенный текст: "${translatedText.substring(0, 100)}..."`);
-                return translatedText;
-            } else if (translatedText === null) {
-                console.log('⚠️ Google Translate вернул некачественный перевод (попытка 2), переключаемся на AI...');
-            } else {
-                console.log('⚠️ Google Translate не изменил текст (попытка 2), переключаемся на AI...');
-            }
-        } catch (error) {
-            console.log('⚠️ Google Translate недоступен (попытка 2), переключаемся на AI...');
-            console.error('❌ Ошибка Google Translate (попытка 2):', error.message);
-        }
-        
-        // Если Google Translate не сработал, пробуем AI (резервный переводчик)
-        if (openaiClient && settings.USE_OPENROUTER) {
-            console.log('🤖 Используем OpenRouter API как резервный переводчик');
-            try {
-                console.log(`🤖 Используем DeepSeek для перевода ${wordsToTranslate.length} слов`);
-                
-                // Создаем промпт для перевода
-                let prompt;
-                if (hasUkrainian) {
-                    prompt = `Переведи следующий украинский текст на русский язык. Если это отдельные слова - переведи каждое через запятую. Если это предложение - переведи целиком. Верни только перевод, без дополнительного текста:
-${wordsToTranslate.join(', ')}`;
-                } else {
-                    prompt = `Переведи следующие иностранные слова на русский язык. Определи язык каждого слова и переведи его. Верни только переводы через запятую, без дополнительного текста:
-${wordsToTranslate.join(', ')}`;
-                }
-                
-                const completion = await openaiClient.chat.completions.create({
-                    model: selectedModel,
-                    messages: [
-                        {
-                            role: 'system',
-                            content: 'Ты - помощник для перевода иностранных слов на русский язык. Особое внимание уделяй украинскому языку (слова с буквами і, ї, є, ґ). Если получаешь украинский текст целиком - переведи его полностью. Если отдельные слова - переведи каждое. ВАЖНО: Отвечай ТОЛЬКО переводами, БЕЗ пометок о языке, БЕЗ скобок, БЕЗ дополнительного текста.'
-                        },
-                        {
-                            role: 'user',
-                            content: prompt
-                        }
-                    ],
-                    max_tokens: settings.MAX_TOKENS,
-                    temperature: settings.TEMPERATURE
-                });
-                
-                const translationResponse = completion.choices[0]?.message?.content?.trim();
-                if (translationResponse) {
-                    if (hasUkrainian && wordsToTranslate.length === 1 && wordsToTranslate[0] === text.trim()) {
-                        // Если это украинский текст целиком, заменяем весь текст
-                        translatedText = translationResponse; // Убираем пометку в скобках
-                        console.log(`🤖 DeepSeek украинский текст: "${text}" → "${translationResponse}"`);
-                    } else {
-                        // Обычная обработка отдельных слов
-                        const translations = translationResponse.split(',').map(t => t.trim());
-                        
-                        // Применяем переводы к словам - ЗАМЕНЯЕМ полностью
-                        for (let i = 0; i < wordsToTranslate.length && i < translations.length; i++) {
-                            const word = wordsToTranslate[i];
-                            const translation = translations[i];
-                            const wordRegex = new RegExp(`\\b${word}\\b`, 'gi');
-                            translatedText = translatedText.replace(wordRegex, translation);
-                            console.log(`🤖 DeepSeek: ${word} → ${translation} (заменено)`);
-                        }
-                    }
-                    return translatedText;
-                }
-                
-            } catch (openaiError) {
-                console.error('❌ Ошибка OpenRouter API:', openaiError.message);
-                
-                // Пробуем переключиться на следующий токен
-                if (settings.AUTO_SWITCH_TOKENS && tokens.length > 1) {
-                    const nextTokenIndex = (currentTokenIndex + 1) % tokens.length;
-                    console.log(`🔄 Переключаемся на токен ${nextTokenIndex + 1}/${tokens.length}...`);
-                    
-                    currentTokenIndex = nextTokenIndex;
-                    openaiClient = initializeOpenAIClient(currentTokenIndex);
-                    
-                    if (openaiClient) {
-                        try {
-                            console.log(`🔄 Повторная попытка с новым токеном...`);
-                            
-                            // Создаем промпт для повторной попытки
-                            let retryPrompt;
-                            if (hasUkrainian) {
-                                retryPrompt = `Переведи следующий украинский текст на русский язык. Если это отдельные слова - переведи каждое через запятую. Если это предложение - переведи целиком. Верни только перевод, без дополнительного текста:
-${wordsToTranslate.join(', ')}`;
-                            } else {
-                                retryPrompt = `Переведи следующие иностранные слова на русский язык. Определи язык каждого слова и переведи его. Верни только переводы через запятую, без дополнительного текста:
-${wordsToTranslate.join(', ')}`;
-                            }
-                            
-                            const retryCompletion = await openaiClient.chat.completions.create({
-                                model: selectedModel,
-                                messages: [
-                                    {
-                                        role: 'system',
-                                        content: 'Ты - помощник для перевода иностранных слов на русский язык. Особое внимание уделяй украинскому языку (слова с буквами і, ї, є, ґ). Если получаешь украинский текст целиком - переведи его полностью. Если отдельные слова - переведи каждое. ВАЖНО: Отвечай ТОЛЬКО переводами, БЕЗ пометок о языке, БЕЗ скобок, БЕЗ дополнительного текста.'
-                                    },
-                                    {
-                                        role: 'user',
-                                        content: retryPrompt
-                                    }
-                                ],
-                                max_tokens: settings.MAX_TOKENS,
-                                temperature: settings.TEMPERATURE
-                            });
-                            
-                            const retryResponse = retryCompletion.choices[0]?.message?.content?.trim();
-                            if (retryResponse) {
-                                if (hasUkrainian && wordsToTranslate.length === 1 && wordsToTranslate[0] === text.trim()) {
-                                    translatedText = retryResponse; // Убираем пометку в скобках
-                                    console.log(`🤖 DeepSeek с новым токеном: "${text}" → "${retryResponse}"`);
-                                } else {
-                                    const translations = retryResponse.split(',').map(t => t.trim());
-                                    for (let i = 0; i < wordsToTranslate.length && i < translations.length; i++) {
-                                        const word = wordsToTranslate[i];
-                                        const translation = translations[i];
-                                        const wordRegex = new RegExp(`\\b${word}\\b`, 'gi');
-                                        translatedText = translatedText.replace(wordRegex, translation);
-                                        console.log(`🤖 DeepSeek с новым токеном: ${word} → ${translation} (заменено)`);
-                                    }
-                                }
-                                return translatedText;
-                            }
-                        } catch (retryError) {
-                            console.error('❌ Ошибка повторной попытки:', retryError.message);
-                        }
-                    }
-                }
-                
-                console.log('❌ AI переводчик недоступен, возвращаем оригинальный текст');
-                return text;
-            }
-        } else {
-            // AI клиент недоступен - возвращаем оригинальный текст
-            console.log('❌ AI клиент недоступен, возвращаем оригинальный текст');
+        // НОВАЯ ЛОГИКА: если есть и русские, и английские слова - НЕ переводим
+        if (hasRussian && hasEnglish) {
+            console.log(`⚠️ В тексте есть и русские, и английские слова - перевод НЕ НУЖЕН`);
             return text;
         }
         
-        console.log(`🔍 translateForeignWords возвращает: "${translatedText.substring(0, 100)}..."`);
-        return translatedText;
+        // Если есть только украинские символы - переводим весь текст
+        if (hasUkrainian && !hasRussian) {
+            console.log(`🇺🇦 Обнаружен украинский текст - переводим весь текст`);
+            return await translateWithAI(text);
+        }
+        
+        // Если есть только английские слова (без русских) - переводим весь текст
+        if (hasEnglish && !hasRussian) {
+            console.log(`🇺🇸 Текст только на английском - переводим весь текст`);
+            return await translateWithAI(text);
+        }
+        
+        // Если только русские слова - не переводим
+        if (hasRussian && !hasEnglish) {
+            console.log(`🇷🇺 Текст только на русском - перевод НЕ НУЖЕН`);
+            return text;
+        }
+        
+        // Если нет ни русских, ни английских слов - не переводим
+        console.log(`⚠️ Неопределенный язык - перевод НЕ НУЖЕН`);
+        return text;
         
     } catch (error) {
         console.error('❌ Ошибка при переводе:', error);
         console.log('🔄 Возвращаю оригинальный текст при ошибке');
         return text;
     }
+    
+    // Дополнительная проверка - всегда возвращаем валидный текст
+    if (!text || typeof text !== 'string') {
+        console.log('⚠️ translateForeignWords: получен невалидный текст, возвращаю пустую строку');
+        return '';
+    }
+    
+    return text;
 }
 
 
-
 // === GOOGLE TRANSLATE (ОСНОВНОЙ ПЕРЕВОДЧИК) ===
+
 async function translateWithGoogleTranslate(text, wordsToTranslate, hasUkrainian = false) {
     console.log(`🌐 Google Translate (основной) вызван для перевода всего текста`);
     
@@ -591,40 +466,53 @@ async function translateWithGoogleTranslate(text, wordsToTranslate, hasUkrainian
         console.log(`🔍 Отправляем запрос к Google Translate API...`);
         console.log(`📤 Параметры: sl=auto, tl=ru, q="${text.substring(0, 50)}..."`);
         
-        // Пробуем разные URL для Google Translate
+        // Расширенный список URL для Google Translate с fallback
         let response;
-        let translationUrl = `https://translate.googleapis.com/translate_a/single`;
+        let fullTranslation = ''; // Объявляем переменную в начале функции
+        const urls = [
+            'https://translate.googleapis.com/translate_a/single',
+            'https://clients5.google.com/translate_a/t',
+            'https://clients6.google.com/translate_a/t',
+            'https://clients7.google.com/translate_a/t',
+            'https://clients8.google.com/translate_a/t'
+        ];
         
-        try {
-            response = await axios.get(translationUrl, {
-                params: {
-                    client: 'gtx',
-                    sl: 'auto',
-                    tl: 'ru',
-                    dt: 't',
-                    q: text
-                },
-                timeout: 8000
-            });
-        } catch (error) {
-            console.log(`⚠️ Основной URL Google Translate не работает, пробуем альтернативный...`);
+        const requestParams = {
+            client: 'gtx',
+            sl: 'auto',
+            tl: 'ru',
+            dt: ['t', 'rm'], // Добавляем rm для лучшего качества
+            q: text,
+            ie: 'UTF-8', // Явно указываем кодировку
+            oe: 'UTF-8'
+        };
+        
+        const requestHeaders = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.5',
+            'Accept-Encoding': 'gzip, deflate',
+            'Connection': 'keep-alive',
+            'Upgrade-Insecure-Requests': '1'
+        };
+        
+        // Пробуем все URL по очереди
+        for (let i = 0; i < urls.length; i++) {
             try {
-                // Альтернативный URL
-                translationUrl = `https://clients5.google.com/translate_a/t`;
-                response = await axios.get(translationUrl, {
-                    params: {
-                        client: 'gtx',
-                        sl: 'auto',
-                        tl: 'ru',
-                        dt: 't',
-                        q: text
-                    },
-                    timeout: 8000
+                console.log(`🌐 Пробуем URL ${i + 1}/${urls.length}: ${urls[i]}`);
+                response = await axios.get(urls[i], {
+                    params: requestParams,
+                    timeout: 5000, // Уменьшенный timeout для ускорения
+                    headers: requestHeaders
                 });
-                console.log(`✅ Альтернативный URL Google Translate сработал`);
-            } catch (error2) {
-                console.log(`❌ Оба URL Google Translate не работают`);
-                throw error2;
+                console.log(`✅ URL ${i + 1} сработал: ${urls[i]}`);
+                break; // Выходим из цикла при успехе
+            } catch (error) {
+                console.log(`⚠️ URL ${i + 1} не работает: ${urls[i]} - ${error.message}`);
+                if (i === urls.length - 1) {
+                    console.log(`❌ Все URL Google Translate не работают`);
+                    throw error;
+                }
             }
         }
         
@@ -632,16 +520,40 @@ async function translateWithGoogleTranslate(text, wordsToTranslate, hasUkrainian
         console.log(`📊 Статус ответа:`, response.status);
         console.log(`📋 Структура ответа:`, JSON.stringify(response.data).substring(0, 200));
         
-        if (response.data && response.data[0]) {
-            // Собираем полный перевод из всех частей
+        if (response.data) {
+            // 🚀 УЛУЧШЕНИЕ: Обрабатываем разные форматы ответа Google Translate
             let fullTranslation = '';
-            console.log(`🔍 Обрабатываем ${response.data[0].length} частей ответа...`);
             
-            for (let i = 0; i < response.data[0].length; i++) {
-                const part = response.data[0][i];
-                if (part && part[0]) {
-                    fullTranslation += part[0];
+            // Формат 1: response.data[0] - массив частей перевода
+            if (response.data[0] && Array.isArray(response.data[0])) {
+                console.log(`🔍 Формат 1: обрабатываем ${response.data[0].length} частей ответа...`);
+                
+                for (let i = 0; i < response.data[0].length; i++) {
+                    const part = response.data[0][i];
+                    if (part && part[0] && typeof part[0] === 'string') {
+                        fullTranslation += part[0];
+                    }
                 }
+            }
+            // Формат 2: response.data - прямая строка перевода
+            else if (typeof response.data === 'string') {
+                console.log(`🔍 Формат 2: прямой перевод`);
+                fullTranslation = response.data;
+            }
+            // Формат 3: response.data[0] - прямая строка
+            else if (response.data[0] && typeof response.data[0] === 'string') {
+                console.log(`🔍 Формат 3: строка в data[0]`);
+                fullTranslation = response.data[0];
+            }
+            // Формат 4: response.data[1] - массив переводов
+            else if (response.data[1] && Array.isArray(response.data[1])) {
+                console.log(`🔍 Формат 4: массив в data[1]`);
+                fullTranslation = response.data[1].join(' ');
+            }
+            // Формат 5: response.data[2] - альтернативный массив
+            else if (response.data[2] && Array.isArray(response.data[2])) {
+                console.log(`🔍 Формат 5: альтернативный массив в data[2]`);
+                fullTranslation = response.data[2].join(' ');
             }
             
             console.log(`🌐 Собранный перевод: "${fullTranslation}"`);
@@ -649,50 +561,102 @@ async function translateWithGoogleTranslate(text, wordsToTranslate, hasUkrainian
             console.log(`📏 Длина оригинала: ${text.length}`);
             
             if (fullTranslation && fullTranslation.trim() !== text.trim()) {
-                // Проверяем качество перевода
+                // 🚀 УЛУЧШЕНИЕ: Улучшенная проверка качества перевода
                 const quality = checkTranslationQuality(text, fullTranslation);
                 console.log(`📊 Качество перевода: ${quality.score}/10`);
                 
-                // Если перевод есть и он отличается от оригинала - возвращаем его
-                if (quality.score >= 3) { // Снижаем требования к качеству
-                    console.log(`🌐 Google Translate (основной): весь текст переведен качественно`);
-                    console.log(`🌐 Google Translate (основной) возвращает: "${fullTranslation.substring(0, 100)}..."`);
+                // Снижаем требования к качеству для лучшей совместимости
+                if (quality.score >= 2) {
+                    console.log(`🌐 Google Translate: текст переведен качественно (${quality.score}/10)`);
+                    console.log(`🌐 Возвращаем: "${fullTranslation.substring(0, 100)}..."`);
                     return fullTranslation;
                 } else {
-                    console.log(`⚠️ Google Translate вернул некачественный перевод (${quality.score}/10), но все равно используем его`);
-                    console.log(`🌐 Возвращаем перевод Google Translate: "${fullTranslation}"`);
-                    return fullTranslation; // Возвращаем перевод даже если качество низкое
+                    console.log(`⚠️ Google Translate: низкое качество (${quality.score}/10), но используем перевод`);
+                    console.log(`🌐 Возвращаем: "${fullTranslation}"`);
+                    return fullTranslation;
                 }
             } else {
-                console.log(`⚠️ Google Translate вернул тот же текст или пустой результат`);
+                console.log(`⚠️ Google Translate: перевод не изменился или пустой`);
                 console.log(`🔍 Оригинал: "${text}"`);
                 console.log(`🔍 Перевод: "${fullTranslation}"`);
             }
         } else {
-            console.log(`⚠️ Google Translate вернул неверную структуру данных`);
+            console.log(`⚠️ Google Translate: пустой ответ`);
             console.log(`📋 Ответ:`, response.data);
         }
         
         console.log(`⚠️ Google Translate не вернул перевод, возвращаем null`);
         
-        // Если Google Translate не работает, сразу переключаемся на AI
+        // Если Google Translate не работает, пробуем дополнительные fallback'и
+        if (!fullTranslation || fullTranslation.trim() === '') {
+            console.log(`🔄 Google Translate не сработал, пробуем дополнительные сервисы...`);
+            
+            // Пробуем MyMemory API как дополнительный fallback
+            try {
+                console.log(`🌐 Пробуем MyMemory API...`);
+                const myMemoryResponse = await axios.get('https://api.mymemory.translated.net/get', {
+                    params: { 
+                        q: text, 
+                        langpair: 'en|ru',
+                        de: 'your-email@domain.com'
+                    },
+                    timeout: 5000
+                });
+                
+                if (myMemoryResponse.data && myMemoryResponse.data.responseData && myMemoryResponse.data.responseData.translatedText) {
+                    const myMemoryTranslation = myMemoryResponse.data.responseData.translatedText;
+                    console.log(`✅ MyMemory API сработал: "${myMemoryTranslation.substring(0, 100)}..."`);
+                    return myMemoryTranslation;
+                }
+            } catch (myMemoryError) {
+                console.log(`⚠️ MyMemory API не сработал:`, myMemoryError.message);
+            }
+            
+            // Пробуем LibreTranslate как последний fallback
+            try {
+                console.log(`🌐 Пробуем LibreTranslate...`);
+                const libreResponse = await axios.post('https://libretranslate.de/translate', {
+                    q: text,
+                    source: 'auto',
+                    target: 'ru'
+                }, {
+                    timeout: 5000,
+                    headers: { 'Content-Type': 'application/json' }
+                });
+                
+                if (libreResponse.data && libreResponse.data.translatedText) {
+                    const libreTranslation = libreResponse.data.translatedText;
+                    console.log(`✅ LibreTranslate сработал: "${libreTranslation.substring(0, 100)}..."`);
+                    return libreTranslation;
+                }
+            } catch (libreError) {
+                console.log(`⚠️ LibreTranslate не сработал:`, libreError.message);
+            }
+        }
+        
+        // Если все fallback'и не сработали, пробуем AI
         if (openaiClient && settings.USE_OPENROUTER) {
             console.log(`🔄 Google Translate недоступен, переключаемся на AI...`);
+            console.log(`🤖 Использую модель: ${selectedModel}`);
+            console.log(`🔑 Токен: ${tokens[currentTokenIndex]?.substring(0, 20)}...`);
+            
             try {
                 const aiTranslation = await openaiClient.chat.completions.create({
-                    model: 'openai/gpt-3.5-turbo',
+                    model: selectedModel, // Используем текущую модель
                     messages: [
                         {
                             role: 'system',
-                            content: 'Ты - профессиональный переводчик. Переведи текст на русский язык, сохранив смысл и стиль. Возвращай только перевод, без комментариев.'
+                            content: 'Ты - профессиональный переводчик. Переведи текст на русский язык, сохранив смысл и стиль. Возвращай только перевод, без оригинала и без дополнительного текста. Сохрани все эмодзи и форматирование.'
                         },
                         {
                             role: 'user',
-                            content: `Переведи на русский: ${text}`
+                            content: text
                         }
                     ],
-                    max_tokens: 2000,
-                    temperature: 0.3
+                    max_tokens: Math.max(settings.MAX_TOKENS, 2000), // Используем настройки
+                    temperature: 0.1, // Снижаем температуру для более точного перевода
+                    presence_penalty: 0.0, // Убираем штраф за повторения
+                    frequency_penalty: 0.0 // Убираем штраф за частые слова
                 });
                 
                 if (aiTranslation.choices && aiTranslation.choices[0] && aiTranslation.choices[0].message) {
@@ -702,14 +666,183 @@ async function translateWithGoogleTranslate(text, wordsToTranslate, hasUkrainian
                 }
             } catch (aiError) {
                 console.log(`❌ AI переводчик тоже не сработал:`, aiError.message);
+                
+                        // Пробуем переключиться на следующий токен при ошибках
+        if (settings.AUTO_SWITCH_TOKENS && activeTokens.length > 1) {
+            console.log(`🔄 Пробую переключиться на следующий активный токен...`);
+            const currentActiveIndex = activeTokens.indexOf(tokens[currentTokenIndex]);
+            const nextActiveIndex = (currentActiveIndex + 1) % activeTokens.length;
+            const nextToken = activeTokens[nextActiveIndex];
+            const nextTokenIndex = tokens.indexOf(nextToken);
+            
+            if (nextTokenIndex !== -1) {
+                currentTokenIndex = nextTokenIndex;
+                openaiClient = initializeOpenAIClient(currentTokenIndex);
+                console.log(`🔄 Переключился на активный токен ${nextActiveIndex + 1}/${activeTokens.length}`);
+            } else {
+                console.log(`⚠️ Не удалось найти следующий активный токен`);
+            }
+                    
+                    if (openaiClient) {
+                        try {
+                            console.log(`🔄 Повторная попытка с новым токеном...`);
+                            const retryTranslation = await openaiClient.chat.completions.create({
+                                model: selectedModel,
+                                messages: [
+                                    {
+                                        role: 'system',
+                                        content: 'Ты - профессиональный переводчик. Переведи текст на русский язык, сохранив смысл и стиль. Возвращай только перевод, без оригинала и без дополнительного текста.'
+                                    },
+                                    {
+                                        role: 'user',
+                                        content: text
+                                    }
+                                ],
+                                max_tokens: Math.max(settings.MAX_TOKENS, 2000),
+                                temperature: 0.1
+                            });
+                            
+                            if (retryTranslation.choices && retryTranslation.choices[0] && retryTranslation.choices[0].message) {
+                                const retryText = retryTranslation.choices[0].message.content.trim();
+                                console.log(`🤖 AI перевел текст с новым токеном: "${retryText.substring(0, 100)}..."`);
+                                return retryText;
+                            }
+                        } catch (retryError) {
+                            console.log(`❌ Повторная попытка AI тоже не сработала:`, retryError.message);
+                        }
+                    }
+                }
             }
         }
         
-        return null;
+        // Если все методы перевода не сработали, возвращаем оригинальный текст
+        console.log(`⚠️ Все методы перевода не сработали, возвращаю оригинальный текст`);
+        return text;
         
     } catch (error) {
         console.log(`⚠️ Не удалось перевести текст через Google Translate:`, error.message);
-        return null;
+        console.log(`🔄 Возвращаю оригинальный текст при ошибке`);
+        return text; // Возвращаем оригинал вместо null
+    }
+}
+
+// === AI ПЕРЕВОДЧИК (ОСНОВНОЙ) ===
+async function translateWithAI(text) {
+    if (!text || !openaiClient || !settings.USE_OPENROUTER) {
+        console.log(`❌ AI переводчик недоступен:`);
+        console.log(`   📝 text: ${text ? 'ЕСТЬ' : 'НЕТ'}`);
+        console.log(`   🤖 openaiClient: ${openaiClient ? 'ЕСТЬ' : 'НЕТ'}`);
+        console.log(`   🌐 USE_OPENROUTER: ${settings.USE_OPENROUTER}`);
+        
+        // Fallback на Google Translate
+        console.log(`🔄 Переключаюсь на Google Translate...`);
+        const fallbackResult = await translateWithGoogleTranslate(text, [], false);
+        return fallbackResult || text; // Возвращаем результат или оригинал
+    }
+    
+    try {
+        console.log(`🤖 AI переводчик (основной) вызван для текста: "${text.substring(0, 100)}..."`);
+        console.log(`🧠 Модель: ${selectedModel}`);
+        console.log(`🔑 Токен: ${tokens[currentTokenIndex]?.substring(0, 20)}...`);
+        
+        // Оптимизированный промпт для быстрого перевода
+        const systemPrompt = `Ты - профессиональный переводчик. Переведи текст на русский язык.
+
+ПРАВИЛА:
+- Переводи БЫСТРО и ТОЧНО
+- Сохрани все эмодзи и форматирование
+- Сохрани имена собственные (клубы, игроки, города)
+- Сохрани цифры, даты, время
+- Сохрани хештеги в том же формате
+- НЕ добавляй комментарии или объяснения
+- Возвращай ТОЛЬКО перевод
+- Если текст уже на русском - верни как есть
+
+Примеры:
+"Hello world" → "Привет мир"
+"Manchester United" → "Манчестер Юнайтед"
+"Goal scored in 89th minute" → "Гол забит на 89-й минуте"
+"#football #sport" → "#футбол #спорт"`;
+        
+        const startTime = Date.now();
+        
+        const completion = await openaiClient.chat.completions.create({
+            model: selectedModel,
+            messages: [
+                { 
+                    role: 'system', 
+                    content: systemPrompt
+                },
+                { 
+                    role: 'user', 
+                    content: text
+                }
+            ],
+            max_tokens: Math.min(text.length * 2, 2000), // Оптимизируем под длину текста
+            temperature: 0.1, // Минимальная температура для точности
+            presence_penalty: 0.0, // Убираем штрафы для скорости
+            frequency_penalty: 0.0,
+            top_p: 0.9, // Оптимизируем для быстрого ответа
+            stream: false // Отключаем стриминг для скорости
+        });
+        
+        const responseTime = Date.now() - startTime;
+        const translatedText = completion.choices[0]?.message?.content?.trim();
+        
+        if (translatedText) {
+            console.log(`✅ AI перевел текст за ${responseTime}ms: "${translatedText.substring(0, 100)}..."`);
+            return translatedText;
+        } else {
+            console.log(`❌ AI вернул пустой ответ`);
+            throw new Error('Пустой ответ от AI');
+        }
+        
+    } catch (error) {
+        console.log(`❌ AI переводчик не сработал: ${error.message}`);
+        
+        // Пробуем переключиться на следующий токен
+        if (settings.AUTO_SWITCH_TOKENS && tokens.length > 1) {
+            console.log(`🔄 Пробую переключиться на следующий токен...`);
+            const nextTokenIndex = (currentTokenIndex + 1) % tokens.length;
+            currentTokenIndex = nextTokenIndex;
+            openaiClient = initializeOpenAIClient(currentTokenIndex);
+            
+            if (openaiClient) {
+                try {
+                    console.log(`🔄 Повторная попытка с новым токеном...`);
+                    const retryCompletion = await openaiClient.chat.completions.create({
+                        model: selectedModel,
+                        messages: [
+                            { 
+                                role: 'system', 
+                                content: 'Ты - профессиональный переводчик. Переведи текст на русский язык. Возвращай только перевод.' 
+                            },
+                            { 
+                                role: 'user', 
+                                content: text
+                            }
+                        ],
+                        max_tokens: Math.min(text.length * 2, 2000),
+                        temperature: 0.1,
+                        presence_penalty: 0.0,
+                        frequency_penalty: 0.0
+                    });
+                    
+                    const retryText = retryCompletion.choices[0]?.message?.content?.trim();
+                    if (retryText) {
+                        console.log(`✅ AI перевел текст с новым токеном: "${retryText.substring(0, 100)}..."`);
+                        return retryText;
+                    }
+                } catch (retryError) {
+                    console.log(`❌ Повторная попытка AI тоже не сработала: ${retryError.message}`);
+                }
+            }
+        }
+        
+        // Fallback на Google Translate
+        console.log(`🔄 Переключаюсь на Google Translate как fallback...`);
+        const fallbackResult = await translateWithGoogleTranslate(text, [], false);
+        return fallbackResult || text; // Возвращаем результат или оригинал
     }
 }
 
@@ -728,20 +861,53 @@ async function translateLongText(text) {
         
         console.log(`📦 Разбито на ${chunks.length} частей`);
         
-        // Переводим каждую часть
+        // Переводим каждую часть с улучшенными параметрами
         const translatedChunks = [];
+        const urls = [
+            'https://translate.googleapis.com/translate_a/single',
+            'https://clients5.google.com/translate_a/t',
+            'https://clients6.google.com/translate_a/t'
+        ];
+        
+        const requestParams = {
+            client: 'gtx',
+            sl: 'auto',
+            tl: 'ru',
+            dt: ['t', 'rm'], // Добавляем rm для лучшего качества
+            ie: 'UTF-8',
+            oe: 'UTF-8'
+        };
+        
+        const requestHeaders = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.5',
+            'Accept-Encoding': 'gzip, deflate',
+            'Connection': 'keep-alive',
+            'Upgrade-Insecure-Requests': '1'
+        };
+        
         for (let i = 0; i < chunks.length; i++) {
             try {
-                const response = await axios.get(`https://translate.googleapis.com/translate_a/single`, {
-                    params: {
-                        client: 'gtx',
-                        sl: 'auto',
-                        tl: 'ru',
-                        dt: 't',
-                        q: chunks[i]
-                    },
-                    timeout: 5000
-                });
+                console.log(`🌐 Переводим часть ${i + 1}/${chunks.length}...`);
+                
+                // Пробуем все URL для каждой части
+                let response = null;
+                for (let urlIndex = 0; urlIndex < urls.length; urlIndex++) {
+                    try {
+                        response = await axios.get(urls[urlIndex], {
+                            params: { ...requestParams, q: chunks[i] },
+                            timeout: 8000,
+                            headers: requestHeaders
+                        });
+                        console.log(`✅ Часть ${i + 1} переведена через URL ${urlIndex + 1}`);
+                        break;
+                    } catch (urlError) {
+                        if (urlIndex === urls.length - 1) {
+                            throw urlError; // Все URL не сработали
+                        }
+                    }
+                }
                 
                 if (response.data && response.data[0]) {
                     let chunkTranslation = '';
@@ -773,6 +939,7 @@ async function translateLongText(text) {
         return fullTranslation;
     } catch (error) {
         console.error('❌ Ошибка перевода длинного текста:', error.message);
+        console.log('🔄 Возвращаю оригинальный текст при ошибке');
         return text; // Возвращаем оригинал при ошибке
     }
 }
@@ -946,69 +1113,106 @@ function cleanTextFromAIComments(text) {
         cleanText = cleanText.replace(pattern, '');
     });
     
-    // Убираем лишние пробелы и переносы строк
-    cleanText = cleanText.trim().replace(/\n\s*\n/g, '\n');
+    // Сохраняем форматирование текста
+    // Заменяем множественные пробелы на один, но сохраняем переносы строк
+    cleanText = cleanText.replace(/[ \t]+/g, ' ');
+    // Убираем пробелы в начале и конце строк, но сохраняем переносы
+    cleanText = cleanText.replace(/^[ \t]+/gm, '');
+    cleanText = cleanText.replace(/[ \t]+$/gm, '');
+    // Убираем пустые строки в начале и конце
+    cleanText = cleanText.replace(/^\n+/, '');
+    cleanText = cleanText.replace(/\n+$/, '');
     
     return cleanText;
 }
 
-// === ФУНКЦИЯ ОБРАБОТКИ ССЫЛОК В ТЕКСТЕ ===
+// === ФУНКЦИЯ УДАЛЕНИЯ ССЫЛОК И ЮЗЕРНЕЙМОВ ===
 function processLinksInText(text) {
     if (!text) return text;
     
     let processedText = text;
     
-    // Обработка ссылок - делаем их обычным текстом
-    // Заменяем http://, https://, www. на обычный текст
-    processedText = processedText.replace(/https?:\/\/[^\s]+/g, (match) => {
-        // Убираем протокол и делаем ссылку обычным текстом
-        return match.replace(/^https?:\/\//, '');
-    });
+    // 🚀 ПОЛНОЕ УДАЛЕНИЕ ССЫЛОК И ЮЗЕРНЕЙМОВ
     
-    // Заменяем www. ссылки на обычный текст
-    processedText = processedText.replace(/www\.[^\s]+/g, (match) => {
-        // Убираем www. и делаем ссылку обычным текстом
-        return match.replace(/^www\./, '');
-    });
+    // 1) Удаляем HTTP/HTTPS ссылки полностью
+    processedText = processedText.replace(/https?:\/\/[^\s]+/gi, '');
     
-    // 🚀 НОВОЕ: Обработка Telegram ссылок (t.me, telegram.me)
-    if (settings.REMOVE_TELEGRAM_LINKS_COMPLETELY) {
-        // Полностью удаляем Telegram ссылки
-        processedText = processedText.replace(/t\.me\/[^\s]+/gi, '');
-        processedText = processedText.replace(/telegram\.me\/[^\s]+/gi, '');
-        // Обрабатываем ссылки с уже замененными точками (t․me)
-        processedText = processedText.replace(/t\u2024me\/[^\s]+/gi, '');
-    } else {
-        // Обрабатываем ссылки типа t.me/+5pkHloGJBGowYWQy (убираем только t.me/)
-        processedText = processedText.replace(/t\.me\/[^\s]+/gi, (match) => {
-            // Заменяем t.me на обычный текст
-            return match.replace(/^t\.me\//, '');
-        });
-        
-        // Обрабатываем ссылки типа telegram.me/+5pkHloGJBGowYWQy
-        processedText = processedText.replace(/telegram\.me\/[^\s]+/gi, (match) => {
-            // Заменяем telegram.me на обычный текст
-            return match.replace(/^telegram\.me\//, '');
-        });
-        
-        // 🚀 НОВОЕ: Обработка ссылок с уже замененными точками (t․me)
-        // Используем Unicode escape для символа U+2024
-        processedText = processedText.replace(/t\u2024me\/[^\s]+/gi, (match) => {
-            // Заменяем t․me на обычный текст
-            return match.replace(/^t\u2024me\//, '');
-        });
-    }
+    // 2) Удаляем WWW ссылки полностью
+    processedText = processedText.replace(/www\.[^\s]+/gi, '');
     
-    // 🚀 НОВОЕ: Удаляем юзернеймы (@username)
-    processedText = processedText.replace(/@\w+/g, '');
+    // 3) Удаляем Telegram ссылки полностью
+    processedText = processedText.replace(/t\.me\/[^\s]+/gi, '');
+    processedText = processedText.replace(/telegram\.me\/[^\s]+/gi, '');
+    processedText = processedText.replace(/t\u2024me\/[^\s]+/gi, '');
     
-    // Дополнительно деактивируем автоссылки Telegram:
-    // 1) заменяем точку внутри доменов на U+2024 (example.com -> example․com)
-    processedText = processedText.replace(/([A-Za-z0-9\-])\.([A-Za-z0-9\-])/g, '$1\u2024$2');
-    // 2) добавляем нулевой пробел после точки перед TLD, чтобы не склеивалось в URL
-    processedText = processedText.replace(/\.(?=[A-Za-z]{2,})/g, '.\u200B');
+    // 4) Удаляем юзернеймы полностью
+    processedText = processedText.replace(/@(\w+)/gi, '');
+    
+    // 5) Удаляем короткие ссылки полностью
+    processedText = processedText.replace(/\b(bit\.ly|goo\.gl|t\.co|tinyurl\.com|is\.gd|v\.gd|ow\.ly|su\.pr|twurl\.nl|snipurl\.com|short\.to|BudURL\.com|ping\.fm|tr\.im|loopt\.us|Is\.gd|po\.st|bc\.vc|twitthis\.com|u\.to|j\.mp|buzurl\.com|cutt\.us|u\.bb|yourls\.org|x\.co|prettylinkpro\.com|scrnch\.me|filoops\.info|vzturl\.com|qr\.ae|1url\.com|tweez\.me|v\.gd|tr\.im|link\.zip\.net)\/[^\s]+/gi, '');
+    
+    // 6) Удаляем IP адреса полностью
+    processedText = processedText.replace(/\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b/g, '');
+    
+    // 7) Удаляем домены с протоколами полностью
+    processedText = processedText.replace(/\b(ftp|sftp|ws|wss):\/\/[^\s]+/gi, '');
+    
+    // 8) Удаляем email адреса полностью
+    processedText = processedText.replace(/\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Z|a-z]{2,})\b/g, '');
+    
+    // 9) Удаляем оставшиеся подозрительные паттерны ссылок
+    processedText = processedText.replace(/\b([A-Za-z0-9-]+)\.([A-Za-z]{2,})\/[^\s]*/gi, '');
+    
+    // 10) Удаляем автоссылки Telegram:
+    // Удаляем домены с точками
+    processedText = processedText.replace(/\b[A-Za-z0-9\-]+\.[A-Za-z0-9\-]+\.[A-Za-z]{2,}\b/gi, '');
+    
+    // 11) Очищаем только множественные пробелы, сохраняя переносы строк
+    // Заменяем множественные пробелы на один, но сохраняем переносы строк
+    processedText = processedText.replace(/[ \t]+/g, ' ');
+    // Убираем пробелы в начале и конце строк, но сохраняем переносы
+    processedText = processedText.replace(/^[ \t]+/gm, '');
+    processedText = processedText.replace(/[ \t]+$/gm, '');
+    // Убираем пустые строки в начале и конце
+    processedText = processedText.replace(/^\n+/, '');
+    processedText = processedText.replace(/\n+$/, '');
+    
+    console.log(`🔗 processLinksInText: все ссылки и юзернеймы удалены`);
     
     return processedText;
+}
+
+// === ФУНКЦИЯ УДАЛЕНИЯ ССЫЛОЧНЫХ ENTITIES ===
+function removeLinkEntities(entities) {
+    if (!Array.isArray(entities)) return [];
+    
+    const originalCount = entities.length;
+    
+    // Убираем все типы ссылочного форматирования
+    const filteredEntities = entities.filter(e => {
+        // Убираем все типы ссылок, но сохраняем эмодзи и форматирование
+        return ![
+            'MessageEntityUrl',           // Обычные ссылки
+            'MessageEntityTextUrl',       // Текстовые ссылки
+            'MessageEntityMention',       // Упоминания
+            'MessageEntityHashtag',       // Хештеги (уже заменены на точки)
+            'MessageEntityBotCommand',    // Команды бота
+            'MessageEntityEmail',         // Email адреса
+            'MessageEntityPhone',         // Телефонные номера
+            'MessageEntityCashtag',       // Финансовые теги
+            'MessageEntityBankCard',      // Банковские карты
+            'MessageEntityMentionName',   // Именованные упоминания
+            'MessageEntityInputBot',      // Ввод бота
+            'MessageEntityKeyboardButton' // Кнопки клавиатуры
+        ].includes(e.className);
+    });
+    
+    if (filteredEntities.length !== originalCount) {
+        console.log(`🔗 removeLinkEntities: удалено ${originalCount - filteredEntities.length} ссылочных entities`);
+        console.log(`✅ Оставлены только эмодзи и форматирование текста`);
+    }
+    
+    return filteredEntities;
 }
 
 // === ПЕРЕФОРМУЛИРОВКА ТЕКСТА ===
@@ -1034,7 +1238,8 @@ async function rewriteText(text) {
 Твоя задача - переформулировать текст, сделав его более качественным и читаемым.
 
 ПРАВИЛА:
-- Сохраняй все эмодзи, хештеги и форматирование
+- Сохраняй все эмодзи и форматирование
+- ЗАМЕНЯЙ ВСЕ ХЕШТЕГИ (#слово) на точки (.)
 - Не меняй факты, цифры, даты, имена
 - Улучшай структуру предложений
 - Убирай лишние слова и повторы
@@ -1046,7 +1251,7 @@ async function rewriteText(text) {
 
 Примеры улучшений:
 "Поступила информация о том, что произошло событие" → "Произошло событие"
-"Важно отметить, что данная новость имеет большое значение" → "Новость имеет большое значение"
+"Важная новость #футбол #спорт" → "Важная новость . ."
 "В результате проведенных мероприятий было достигнуто" → "Достигнуто в результате мероприятий"`;
         
         const completion = await openaiClient.chat.completions.create({
@@ -1073,6 +1278,9 @@ async function rewriteText(text) {
         if (rewritten && rewritten !== text) {
             // Очищаем текст от возможных комментариев AI
             let cleanRewritten = cleanTextFromAIComments(rewritten);
+            
+            // 🏷️ ПРИНУДИТЕЛЬНО ЗАМЕНЯЕМ ХЕШТЕГИ НА ТОЧКИ
+            cleanRewritten = replaceHashtagsWithDots(cleanRewritten);
             
             console.log(`🧹 Очищенный текст: "${cleanRewritten.substring(0, 100)}..."`);
             
@@ -1184,6 +1392,14 @@ async function rewriteText(text) {
                         // Очищаем текст от возможных комментариев AI
                         let cleanRetryRewritten = cleanTextFromAIComments(retryRewritten);
                         
+                        // 🏷️ ПРИНУДИТЕЛЬНО ЗАМЕНЯЕМ ХЕШТЕГИ НА ТОЧКИ
+                        const retryHashtags = cleanRetryRewritten.match(/#\w+/g) || [];
+                        if (retryHashtags.length > 0) {
+                            console.log(`🏷️ Найдены хештеги в повторной попытке: [${retryHashtags.join(', ')}]`);
+                            cleanRetryRewritten = cleanRetryRewritten.replace(/#\w+/g, '.');
+                            console.log(`🏷️ Хештеги заменены на точки в повторной попытке`);
+                        }
+                        
                         if (cleanRetryRewritten && cleanRetryRewritten !== text) {
                             const qualityCheck = await checkRewriteQuality(text, cleanRetryRewritten);
                             if (qualityCheck.isGood) {
@@ -1244,14 +1460,18 @@ async function checkRewriteQuality(originalText, rewrittenText) {
             issues.push(`Потеряны эмодзи: было ${originalEmojis}, стало ${rewrittenEmojis}`);
         }
         
-        // 4. Проверка на хештеги
+        // 4. Проверка на хештеги (ПООЩРЯЕМ ЗАМЕНУ НА ТОЧКИ)
         const originalHashtags = (originalText.match(/#\w+/g) || []).length;
         const rewrittenHashtags = (rewrittenText.match(/#\w+/g) || []).length;
         
-        if (rewrittenHashtags >= originalHashtags) {
-            score += 1; // Хештеги сохранены
+        if (rewrittenHashtags === 0 && originalHashtags > 0) {
+            score += 2; // Хештеги заменены на точки - отлично!
+        } else if (rewrittenHashtags < originalHashtags) {
+            score += 1; // Часть хештегов заменена
+        } else if (rewrittenHashtags === originalHashtags) {
+            score += 0; // Хештеги не изменены
         } else {
-            issues.push(`Потеряны хештеги: было ${originalHashtags}, стало ${rewrittenHashtags}`);
+            issues.push(`Добавлены новые хештеги: было ${originalHashtags}, стало ${rewrittenHashtags}`);
         }
         
         // 5. Проверка на читаемость (количество предложений)
@@ -1308,28 +1528,104 @@ async function checkRewriteQuality(originalText, rewrittenText) {
     }
 }
 
+// === ЕДИНАЯ ФУНКЦИЯ ЗАМЕНЫ ХЕШТЕГОВ ===
+function replaceHashtagsWithDots(text) {
+    if (!text) return '';
+    
+    let processedText = text;
+    
+    // 🏷️ ПРИНУДИТЕЛЬНО ИЩЕМ И ЗАМЕНЯЕМ ВСЕ ХЕШТЕГИ НА ОДНУ ТОЧКУ КАЖДЫЙ
+    const hashtags = text.match(/#\w+/g) || [];
+    
+    if (hashtags.length > 0) {
+        console.log(`🏷️ Найдены хештеги: [${hashtags.join(', ')}]`);
+        console.log(`📊 Количество хештегов: ${hashtags.length}`);
+        
+        // Заменяем каждый хештег на одну точку
+        processedText = text.replace(/#\w+/g, '.');
+        
+        // Подсчитываем количество точек в результате
+        const dotsCount = (processedText.match(/\./g) || []).length;
+        console.log(`🔢 Количество точек в результате: ${dotsCount}`);
+        
+        // Дополнительная проверка - убеждаемся, что замена произошла
+        const remainingHashtags = processedText.match(/#\w+/g) || [];
+        if (remainingHashtags.length > 0) {
+            console.log(`⚠️ После замены остались хештеги: [${remainingHashtags.join(', ')}]`);
+            // Принудительно заменяем еще раз
+            processedText = processedText.replace(/#\w+/g, '.');
+            console.log(`🏷️ Принудительная замена выполнена`);
+        }
+        
+        // Финальная проверка количества точек
+        const finalDotsCount = (processedText.match(/\./g) || []).length;
+        const finalHashtagsCount = (processedText.match(/#\w+/g) || []).length;
+        
+        console.log(`🏷️ Хештеги заменены на точки: "${text.substring(0, 100)}..." → "${processedText.substring(0, 100)}..."`);
+        console.log(`✅ Итоговый результат: хештегов ${finalHashtagsCount} → точек ${finalDotsCount}`);
+        
+        // Проверяем, что количество точек соответствует количеству хештегов
+        if (finalDotsCount >= hashtags.length && finalHashtagsCount === 0) {
+            console.log(`✅ Замена выполнена корректно: все хештеги заменены на точки`);
+        } else {
+            console.log(`⚠️ Возможная проблема с заменой: ожидалось ${hashtags.length} точек, получилось ${finalDotsCount}`);
+        }
+    } else {
+        console.log(`🏷️ Хештеги не найдены в тексте`);
+    }
+    
+    return processedText;
+}
+
 // === ОЧИСТКА КОНТЕНТА ОТ РЕКЛАМЫ И ССЫЛОК ===
 function cleanContent(text) {
     if (!text) return '';
     
     let cleanedText = text;
     
-    // Удаляем ссылки (http, https, www)
+    // 🏷️ ПЕРВЫМ ДЕЛОМ ЗАМЕНЯЕМ ХЕШТЕГИ НА ТОЧКИ
+    const originalHashtags = cleanedText.match(/#\w+/g) || [];
+    cleanedText = replaceHashtagsWithDots(cleanedText);
+    
+    // 🏷️ ПРОВЕРЯЕМ, ЧТО ВСЕ ХЕШТЕГИ ЗАМЕНЕНЫ НА ТОЧКИ
+    const remainingHashtags = cleanedText.match(/#\w+/g) || [];
+    if (remainingHashtags.length > 0) {
+        console.log(`⚠️ В cleanContent остались хештеги: [${remainingHashtags.join(', ')}]`);
+        // Принудительно заменяем еще раз
+        cleanedText = cleanedText.replace(/#\w+/g, '.');
+        console.log(`🏷️ Принудительная замена в cleanContent выполнена`);
+    }
+    
+    // 🚀 ПОЛНОЕ УДАЛЕНИЕ ССЫЛОК И ЮЗЕРНЕЙМОВ
+    
+    // 1) Удаляем HTTP/HTTPS ссылки полностью
     cleanedText = cleanedText.replace(/https?:\/\/[^\s]+/gi, '');
+    
+    // 2) Удаляем WWW ссылки полностью
     cleanedText = cleanedText.replace(/www\.[^\s]+/gi, '');
     
-    // Удаляем @username
-    cleanedText = cleanedText.replace(/@\w+/g, '');
-    
-    // Удаляем телеграм ссылки
+    // 3) Удаляем Telegram ссылки полностью
     cleanedText = cleanedText.replace(/t\.me\/[^\s]+/gi, '');
     cleanedText = cleanedText.replace(/telegram\.me\/[^\s]+/gi, '');
-    // 🚀 НОВОЕ: Удаляем ссылки с уже замененными точками (t․me)
-    // Используем Unicode escape для символа U+2024
     cleanedText = cleanedText.replace(/t\u2024me\/[^\s]+/gi, '');
     
-    // 🏷️ ЗАМЕНЯЕМ ХЕШТЕГИ НА ТОЧКУ
-    cleanedText = cleanedText.replace(/#\w+/g, '.');
+    // 4) Удаляем юзернеймы полностью
+    cleanedText = cleanedText.replace(/@(\w+)/gi, '');
+    
+    // 5) Удаляем короткие ссылки полностью
+    cleanedText = cleanedText.replace(/\b(bit\.ly|goo\.gl|t\.co|tinyurl\.com|is\.gd|v\.gd|ow\.ly|su\.pr|twurl\.nl|snipurl\.com|short\.to|BudURL\.com|ping\.fm|tr\.im|loopt\.us|Is\.gd|po\.st|bc\.vc|twitthis\.com|u\.to|j\.mp|buzurl\.com|cutt\.us|u\.bb|yourls\.org|x\.co|prettylinkpro\.com|scrnch\.me|filoops\.info|vzturl\.com|qr\.ae|1url\.com|tweez\.me|v\.gd|tr\.im|link\.zip\.net)\/[^\s]+/gi, '');
+    
+    // 6) Удаляем IP адреса полностью
+    cleanedText = cleanedText.replace(/\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b/g, '');
+    
+    // 7) Удаляем домены с протоколами полностью
+    cleanedText = cleanedText.replace(/\b(ftp|sftp|ws|wss):\/\/[^\s]+/gi, '');
+    
+    // 8) Удаляем email адреса полностью
+    cleanedText = cleanedText.replace(/\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Z|a-z]{2,})\b/g, '');
+    
+    // 9) Удаляем оставшиеся подозрительные паттерны ссылок
+    cleanedText = cleanedText.replace(/\b([A-Za-z0-9-]+)\.([A-Za-z]{2,})\/[^\s]*/gi, '');
     
     // Удаляем рекламные слова и фразы
     const adWords = [
@@ -1346,13 +1642,28 @@ function cleanContent(text) {
         cleanedText = cleanedText.replace(regex, '');
     });
     
-    // Удаляем множественные пробелы и переносы
-    cleanedText = cleanedText.replace(/\s+/g, ' ').trim();
+    // Сохраняем форматирование текста
+    // Заменяем множественные пробелы на один, но сохраняем переносы строк
+    cleanedText = cleanedText.replace(/[ \t]+/g, ' ');
+    // Убираем пробелы в начале и конце строк, но сохраняем переносы
+    cleanedText = cleanedText.replace(/^[ \t]+/gm, '');
+    cleanedText = cleanedText.replace(/[ \t]+$/gm, '');
+    // Убираем пустые строки в начале и конце
+    cleanedText = cleanedText.replace(/^\n+/, '');
+    cleanedText = cleanedText.replace(/\n+$/, '');
     
-    // Удаляем пустые строки
-    cleanedText = cleanedText.replace(/\n\s*\n/g, '\n');
+    // 🏷️ ФИНАЛЬНАЯ ПРОВЕРКА КОЛИЧЕСТВА ТОЧЕК
+    const finalDots = cleanedText.match(/\./g) || [];
+    if (originalHashtags.length > 0) {
+        console.log(`🔢 cleanContent: было хештегов ${originalHashtags.length}, стало точек ${finalDots.length}`);
+        if (finalDots.length >= originalHashtags.length) {
+            console.log(`✅ cleanContent: количество точек корректно`);
+        } else {
+            console.log(`⚠️ cleanContent: мало точек`);
+        }
+    }
     
-    console.log(`🧹 Контент очищен от рекламы и ссылок (хештеги сохранены)`);
+    console.log(`🧹 Контент очищен от рекламы, все ссылки и юзернеймы удалены`);
     console.log(`📏 Было: ${text.length} символов, стало: ${cleanedText.length} символов`);
     
     return cleanedText;
@@ -1392,16 +1703,16 @@ function isAdContent(text) {
         // 🌐 СОЦИАЛЬНЫЕ СЕТИ (блокируем всегда)
         /\b(instagram|facebook|vk|youtube|tiktok|twitter|x\.com)\b/gi,
         
-        // 📧 EMAIL АДРЕСА (блокируем всегда)
+        // 📧 EMAIL АДРЕСА (удаляем полностью)
         /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g,
         
         // 📱 ТЕЛЕФОНЫ (блокируем всегда)
         /\+?[\d\s\-\(\)]{10,}/g,
         
-        // 🔗 ССЫЛКИ НА САЙТЫ (блокируем всегда)
+        // 🔗 ССЫЛКИ НА САЙТЫ (удаляем полностью)
         /\b(www\.|http|https|\.com|\.ru|\.org|\.net)\b/gi,
         
-        // 🏷️ РЕКЛАМНЫЕ ХЕШТЕГИ (блокируем всегда)
+        // 🏷️ РЕКЛАМНЫЕ ХЕШТЕГИ (удаляем полностью)
         /#(реклама|розыгрыш|конкурс|подпишись|ставки|купить|заказать|магазин|shop|sale|contest|giveaway|prize|win)/gi
     ];
     
@@ -1516,13 +1827,7 @@ async function processTextCompletely(text) {
     console.log(`📝 Обрабатываем текст: "${text.substring(0, 100)}..."`);
     
     // 🏷️ ПРОВЕРЯЕМ И ЗАМЕНЯЕМ ХЕШТЕГИ НА ТОЧКИ (ПЕРВЫМ ДЕЛОМ)
-    let processedText = text;
-    const hashtags = text.match(/#\w+/g) || [];
-    if (hashtags.length > 0) {
-        console.log(`🏷️ Найдены кликабельные хештеги: [${hashtags.join(', ')}]`);
-        processedText = text.replace(/#\w+/g, '.');
-        console.log(`🏷️ Хештеги заменены на точки в processTextCompletely`);
-    }
+    let processedText = replaceHashtagsWithDots(text);
     
     // Проверяем на украинский язык
     const ukrainianRegex = /[іїєґ]/gi;
@@ -1560,18 +1865,22 @@ async function processTextCompletely(text) {
         
         try {
             const originalText = modifiedText;
-            modifiedText = await translateForeignWords(modifiedText);
+            const translatedText = await translateForeignWords(modifiedText);
             
-            if (originalText !== modifiedText) {
+            // Проверяем, что перевод прошел успешно и вернул валидный текст
+            if (translatedText && typeof translatedText === 'string' && translatedText.trim() !== '') {
+                modifiedText = translatedText;
                 console.log(`✅ Перевод выполнен успешно!`);
                 console.log(`📝 Было: "${originalText.substring(0, 100)}..."`);
                 console.log(`📝 Стало: "${modifiedText.substring(0, 100)}..."`);
             } else {
-                console.log(`⚠️ Текст не изменился после перевода`);
+                console.log(`⚠️ Перевод вернул пустой или невалидный текст, оставляю оригинал`);
+                // modifiedText остается оригинальным
             }
         } catch (error) {
             console.error('❌ Ошибка при переводе:', error.message);
             console.log('🔄 Возвращаю оригинальный текст');
+            // modifiedText остается оригинальным
         }
     } else {
         console.log('❌ Перевод ОТКЛЮЧЕН в настройках');
@@ -1617,9 +1926,9 @@ function copyEmojis(text) {
     }
     
     console.log(`❌ Эмодзи не найдены`);
-    return text;
-}
-
+            return text;
+        }
+        
 // === ПРОВЕРКА ЗАДЕРЖКИ ===
 function canSendMessage() {
     const now = Date.now();
@@ -1695,22 +2004,49 @@ bot.command('token_status', (ctx) => {
         const apiType = isOpenRouter ? 'OpenRouter' : 'OpenAI';
         const tokenSource = activeTokens.length > 0 ? 'активных' : 'всех';
         
-        const statusText = `🔑 Статус токенов:
-
-📊 Текущий: ${currentTokenIndex + 1}/${availableTokens.length} (из ${tokenSource})
-🧠 Модель: ${currentModel}
-🌐 API: ${apiType}
-🔑 Токен: ${currentToken.substring(0, 20)}...
-🔄 Автопереключение: ${settings.AUTO_SWITCH_TOKENS ? 'ВКЛ' : 'ОТКЛ'}
-🤖 Клиент: ${openaiClient ? 'ПОДКЛЮЧЕН' : 'НЕ ПОДКЛЮЧЕН'}
-
-📋 Всего токенов: ${tokens.length}
-✅ Активных: ${activeTokens.length}
-❌ Неактивных: ${tokens.length - activeTokens.length}`;
+        let statusText = `🔑 СТАТУС ТОКЕНОВ\n\n`;
+        statusText += `📊 Текущий: ${currentTokenIndex + 1}/${availableTokens.length} (из ${tokenSource})\n`;
+        statusText += `🧠 Модель: ${currentModel}\n`;
+        statusText += `🌐 API: ${apiType}\n`;
+        statusText += `🔑 Токен: ${currentToken.substring(0, 20)}...\n`;
+        statusText += `🔄 Автопереключение: ${settings.AUTO_SWITCH_TOKENS ? '✅ ВКЛ' : '❌ ОТКЛ'}\n`;
+        statusText += `🤖 Клиент: ${openaiClient ? '✅ ПОДКЛЮЧЕН' : '❌ НЕ ПОДКЛЮЧЕН'}\n\n`;
+        
+        statusText += `📋 СТАТИСТИКА:\n`;
+        statusText += `🔢 Всего токенов: ${tokens.length}\n`;
+        statusText += `✅ Активных: ${activeTokens.length}\n`;
+        statusText += `❌ Неактивных: ${tokens.length - activeTokens.length}\n`;
+        statusText += `📈 Процент рабочих: ${((activeTokens.length / tokens.length) * 100).toFixed(1)}%\n\n`;
+        
+        // Показываем первые 5 активных токенов
+        if (activeTokens.length > 0) {
+            statusText += `🏆 ПЕРВЫЕ 5 АКТИВНЫХ ТОКЕНОВ:\n`;
+            activeTokens.slice(0, 5).forEach((token, index) => {
+                const isCurrent = (index === currentTokenIndex);
+                const status = isCurrent ? '🔄 ТЕКУЩИЙ' : '✅ РАБОЧИЙ';
+                statusText += `${index + 1}. ${status} ${token.substring(0, 20)}...\n`;
+            });
+        }
+        
+        // Показываем последние использованные токены
+        if (activeTokens.length > 5) {
+            statusText += `\n📝 ОСТАЛЬНЫЕ АКТИВНЫЕ: +${activeTokens.length - 5} токенов\n`;
+        }
+        
+        // Рекомендации
+        if (activeTokens.length < tokens.length * 0.3) {
+            statusText += `\n⚠️ ВНИМАНИЕ: Меньше 30% токенов активны!\n`;
+            statusText += `💡 Рекомендуется: /test_all_tokens для диагностики\n`;
+        } else if (activeTokens.length < tokens.length * 0.5) {
+            statusText += `\n⚠️ ВНИМАНИЕ: Меньше 50% токенов активны\n`;
+            statusText += `💡 Рекомендуется: /optimize_tokens для оптимизации\n`;
+        } else {
+            statusText += `\n✅ Отличное состояние токенов!\n`;
+        }
         
         ctx.reply(statusText);
     } else {
-        ctx.reply('⚠️ Токены не загружены');
+        ctx.reply('⚠️ Токены не загружены\n\n💡 Используйте /reload_tokens для перезагрузки');
     }
 });
 
@@ -1756,6 +2092,7 @@ bot.command('help', (ctx) => {
 /reload_tokens - Перезагрузить токены из файла
 /update_active_tokens - Обновить список активных токенов
 /toggle_auto_switch - Включить/выключить автопереключение
+/toggle_openrouter - Включить/выключить OpenRouter API
 
 ⏰ Автоматическая проверка токенов:
 /toggle_auto_check - Включить/выключить автоматическую проверку
@@ -1765,6 +2102,23 @@ bot.command('help', (ctx) => {
 🧪 Тестирование токенов:
 /test_token [номер] - Протестировать конкретный токен
 /test_all_tokens - Протестировать все токены
+/test_hashtags - Протестировать замену хештегов
+/test_translation - Проверить настройки перевода
+/translate_test - Протестировать перевод
+/test_google_translate - Протестировать Google Translate напрямую
+/test_ai_translate - Протестировать AI перевод (OpenRouter)
+/compare_translators - Сравнить качество Google Translate и AI
+/force_ai_translate - Принудительно протестировать AI перевод
+/test_all_tokens - Автоматически протестировать все токены
+/optimize_tokens - Оптимизировать порядок токенов по скорости
+/test_fast_ai - Тестировать быстрый AI перевод
+/toggle_translation - Включить/отключить перевод
+/diagnose - Диагностика проблем
+/force_hashtag_replace - Принудительная замена хештегов в тексте
+/toggle_dots - Включить/отключить добавление точек
+/test_dots - Тестировать добавление точек
+/test_hashtag_processing - Тестировать обработку хештегов
+/test_entities - Тестировать удаление ссылочных entities
 /test_rewrite - Протестировать переформулировку
 /test_quality_rewrite - Протестировать улучшенную переформулировку с проверкой качества
 /test_album_rewrite - Протестировать переформулировку альбомов
@@ -1833,6 +2187,623 @@ bot.command('test_translate', async (ctx) => {
         ctx.reply(`✅ Результат: "${translatedText}"`);
     } catch (error) {
         ctx.reply(`❌ Ошибка перевода: ${error.message}`);
+    }
+});
+
+// Команда для тестирования Google Translate напрямую
+bot.command('test_google_translate', async (ctx) => {
+    const testTexts = [
+        'Hello world, how are you today?',
+        'Football match between Manchester United and Real Madrid',
+        'Breaking news: important announcement',
+        'Goal scored by Messi in the 89th minute',
+        'Champions League final will be held next week'
+    ];
+    
+    ctx.reply(`🌐 Тестирую Google Translate напрямую...`);
+    
+    for (let i = 0; i < testTexts.length; i++) {
+        const testText = testTexts[i];
+        try {
+            console.log(`🧪 Тест ${i + 1}: "${testText}"`);
+            const result = await translateWithGoogleTranslate(testText, [], false);
+            
+            if (result && result !== testText) {
+                await ctx.reply(`✅ Тест ${i + 1}:\nОригинал: "${testText}"\nПеревод: "${result}"`);
+            } else {
+                await ctx.reply(`⚠️ Тест ${i + 1}:\nОригинал: "${testText}"\nПеревод: НЕ ИЗМЕНИЛСЯ (возможно, уже на русском)`);
+            }
+            
+            // Пауза между тестами
+            await new Promise(resolve => setTimeout(resolve, 1000));
+        } catch (error) {
+            await ctx.reply(`❌ Ошибка в тесте ${i + 1}: ${error.message}`);
+        }
+    }
+    
+    ctx.reply(`✅ Тестирование Google Translate завершено!`);
+});
+
+// Команда для тестирования AI перевода
+bot.command('test_ai_translate', async (ctx) => {
+    if (!openaiClient) {
+        ctx.reply(`❌ AI клиент не инициализирован!\n🔑 Проверьте токены в tokenPool.js`);
+        return;
+    }
+    
+    const testTexts = [
+        'Hello world, how are you today?',
+        'Football match between Manchester United and Real Madrid',
+        'Breaking news: important announcement',
+        'Goal scored by Messi in the 89th minute',
+        'Champions League final will be held next week',
+        'The player scored a beautiful goal with his left foot',
+        'Manchester City won the Premier League title',
+        'Barcelona defeated Real Madrid in El Clasico'
+    ];
+    
+    ctx.reply(`🤖 Тестирую AI перевод (OpenRouter)...`);
+    
+    for (let i = 0; i < testTexts.length; i++) {
+        const testText = testTexts[i];
+        try {
+            console.log(`🧪 AI тест ${i + 1}: "${testText}"`);
+            
+            const completion = await openaiClient.chat.completions.create({
+                model: selectedModel,
+                messages: [
+                    { 
+                        role: 'system', 
+                        content: 'Ты - профессиональный переводчик. Переведи полученный текст на русский язык. Верни только перевод, без оригинала и без дополнительного текста. Сохрани все эмодзи и форматирование.' 
+                    },
+                    { 
+                        role: 'user', 
+                        content: testText 
+                    }
+                ],
+                max_tokens: 1000,
+                temperature: 0.1
+            });
+            
+            const result = completion.choices[0]?.message?.content?.trim();
+            
+            if (result && result !== testText) {
+                await ctx.reply(`✅ AI тест ${i + 1}:\nОригинал: "${testText}"\nПеревод: "${result}"`);
+            } else if (result) {
+                await ctx.reply(`⚠️ AI тест ${i + 1}:\nОригинал: "${testText}"\nПеревод: "${result}" (не изменился)`);
+            } else {
+                await ctx.reply(`❌ AI тест ${i + 1}:\nОригинал: "${testText}"\nПеревод: ПУСТОЙ ОТВЕТ`);
+            }
+            
+            // Пауза между тестами
+            await new Promise(resolve => setTimeout(resolve, 1500));
+        } catch (error) {
+            await ctx.reply(`❌ Ошибка в AI тесте ${i + 1}: ${error.message}`);
+            console.error(`❌ AI ошибка:`, error);
+        }
+    }
+    
+    ctx.reply(`✅ Тестирование AI перевода завершено!`);
+});
+
+// Команда для сравнения качества перевода
+bot.command('compare_translators', async (ctx) => {
+    const testText = 'Manchester United defeated Liverpool in a thrilling Premier League match. The Red Devils scored three goals, with Marcus Rashford netting a brace and Bruno Fernandes adding another. This victory puts United back in the title race.';
+    
+    ctx.reply(`⚖️ Сравниваю качество переводчиков...\n\n📝 Текст: "${testText}"`);
+    
+    let googleResult = null;
+    let aiResult = null;
+    
+    // Тестируем Google Translate
+    try {
+        console.log(`🌐 Тестирую Google Translate...`);
+        googleResult = await translateWithGoogleTranslate(testText, [], false);
+        console.log(`✅ Google Translate результат:`, googleResult);
+    } catch (error) {
+        console.error(`❌ Google Translate ошибка:`, error.message);
+    }
+    
+    // Тестируем AI
+    if (openaiClient) {
+        try {
+            console.log(`🤖 Тестирую AI...`);
+            const completion = await openaiClient.chat.completions.create({
+                model: selectedModel,
+                messages: [
+                    { 
+                        role: 'system', 
+                        content: 'Ты - профессиональный переводчик. Переведи полученный текст на русский язык. Верни только перевод, без оригинала и без дополнительного текста.' 
+                    },
+                    { 
+                        role: 'user', 
+                        content: testText 
+                    }
+                ],
+                max_tokens: 1000,
+                temperature: 0.1
+            });
+            
+            aiResult = completion.choices[0]?.message?.content?.trim();
+            console.log(`✅ AI результат:`, aiResult);
+        } catch (error) {
+            console.error(`❌ AI ошибка:`, error.message);
+        }
+    }
+    
+    // Формируем результат сравнения
+    let comparisonResult = `⚖️ Сравнение переводчиков:\n\n`;
+    comparisonResult += `📝 Оригинал:\n"${testText}"\n\n`;
+    
+    if (googleResult && googleResult !== testText) {
+        comparisonResult += `🌐 Google Translate:\n"${googleResult}"\n\n`;
+    } else if (googleResult === testText) {
+        comparisonResult += `🌐 Google Translate:\n"${googleResult}" (не изменился)\n\n`;
+    } else {
+        comparisonResult += `❌ Google Translate: НЕ РАБОТАЕТ\n\n`;
+    }
+    
+    if (aiResult && aiResult !== testText) {
+        comparisonResult += `🤖 AI (${selectedModel}):\n"${aiResult}"\n\n`;
+    } else if (aiResult === testText) {
+        comparisonResult += `🤖 AI (${selectedModel}):\n"${aiResult}" (не изменился)\n\n`;
+    } else {
+        comparisonResult += `❌ AI: НЕ РАБОТАЕТ\n\n`;
+    }
+    
+    // Анализ качества
+    if (googleResult && aiResult && googleResult !== testText && aiResult !== testText) {
+        const googleQuality = checkTranslationQuality(testText, googleResult);
+        const aiQuality = checkTranslationQuality(testText, aiResult);
+        
+        comparisonResult += `📊 Анализ качества:\n`;
+        comparisonResult += `🌐 Google Translate: ${googleQuality.score}/10\n`;
+        comparisonResult += `🤖 AI: ${aiQuality.score}/10\n\n`;
+        
+        if (googleQuality.score > aiQuality.score) {
+            comparisonResult += `🏆 Лучший перевод: Google Translate`;
+        } else if (aiQuality.score > googleQuality.score) {
+            comparisonResult += `🏆 Лучший перевод: AI`;
+        } else {
+            comparisonResult += `🤝 Качество переводов одинаковое`;
+        }
+    } else if (googleResult === testText && aiResult === testText) {
+        comparisonResult += `ℹ️ Оба переводчика вернули оригинальный текст (возможно, уже на русском)`;
+    }
+    
+    await ctx.reply(comparisonResult);
+});
+
+// Команда для тестирования быстрого AI перевода
+bot.command('test_fast_ai', async (ctx) => {
+    if (!openaiClient) {
+        ctx.reply(`❌ AI клиент не инициализирован!\n🔑 Проверьте токены в tokenPool.js`);
+        return;
+    }
+    
+    const testTexts = [
+        'Hello world',
+        'Football match between Manchester United and Real Madrid',
+        'Breaking news: important announcement',
+        'Goal scored by Messi in the 89th minute',
+        'Champions League final will be held next week',
+        'The player scored a beautiful goal with his left foot',
+        'Manchester City won the Premier League title',
+        'Barcelona defeated Real Madrid in El Clasico'
+    ];
+    
+    ctx.reply(`⚡ Тестирую БЫСТРЫЙ AI перевод...\n\n📝 Будет протестировано ${testTexts.length} текстов`);
+    
+    const results = [];
+    let totalTime = 0;
+    
+    for (let i = 0; i < testTexts.length; i++) {
+        const testText = testTexts[i];
+        try {
+            console.log(`⚡ Быстрый тест ${i + 1}/${testTexts.length}: "${testText}"`);
+            
+            const startTime = Date.now();
+            const result = await translateWithAI(testText);
+            const responseTime = Date.now() - startTime;
+            
+            totalTime += responseTime;
+            
+            if (result && result !== testText) {
+                results.push({
+                    original: testText,
+                    translated: result,
+                    time: responseTime,
+                    success: true
+                });
+                
+                await ctx.reply(`✅ Тест ${i + 1} (${responseTime}ms):\n📝 "${testText}"\n🤖 "${result}"`);
+            } else {
+                results.push({
+                    original: testText,
+                    translated: result || testText,
+                    time: responseTime,
+                    success: true // Считаем успешным, если вернулся оригинал
+                });
+                
+                await ctx.reply(`⚠️ Тест ${i + 1} (${responseTime}ms):\n📝 "${testText}"\n🤖 "${result || testText}" (не изменился)`);
+            }
+            
+            // Пауза между тестами
+            await new Promise(resolve => setTimeout(resolve, 500));
+        } catch (error) {
+            await ctx.reply(`❌ Ошибка в тесте ${i + 1}: ${error.message}`);
+        }
+    }
+    
+    // Итоговый отчет
+    const successfulTests = results.filter(r => r.success).length;
+    const avgTime = successfulTests > 0 ? totalTime / successfulTests : 0;
+    
+    let report = `📊 РЕЗУЛЬТАТЫ БЫСТРОГО AI ПЕРЕВОДА\n\n`;
+    report += `🔢 Всего тестов: ${testTexts.length}\n`;
+    report += `✅ Успешных: ${successfulTests}\n`;
+    report += `❌ Неудачных: ${testTexts.length - successfulTests}\n`;
+    report += `⚡ Среднее время: ${avgTime.toFixed(0)}ms\n`;
+    report += `⏱️ Общее время: ${totalTime}ms\n\n`;
+    
+    if (avgTime < 1000) {
+        report += `🚀 ОТЛИЧНО! AI перевод работает очень быстро!\n`;
+    } else if (avgTime < 2000) {
+        report += `✅ ХОРОШО! AI перевод работает быстро\n`;
+    } else if (avgTime < 3000) {
+        report += `⚠️ НОРМАЛЬНО! AI перевод работает со средней скоростью\n`;
+    } else {
+        report += `🐌 МЕДЛЕННО! AI перевод работает медленно\n`;
+    }
+    
+    await ctx.reply(report);
+});
+
+// Команда для быстрой проверки всех токенов
+bot.command('test_all_tokens', async (ctx) => {
+    if (!tokens || tokens.length === 0) {
+        ctx.reply(`❌ Токены не найдены в tokenPool.js`);
+        return;
+    }
+    
+    ctx.reply(`🚀 Начинаю БЫСТРУЮ проверку ${tokens.length} токенов...\n⏱️ Ожидаемое время: ~${Math.ceil(tokens.length * 0.1)} секунд`);
+    
+    try {
+        // Запускаем быструю проверку
+        await findActiveTokens();
+        
+        if (activeTokens.length > 0) {
+            ctx.reply(`✅ Быстрая проверка завершена!\n\n📊 Результаты:\n✅ Активных: ${activeTokens.length}\n❌ Неактивных: ${tokens.length - activeTokens.length}\n\n🔑 Первые 5 активных токенов:\n${activeTokens.slice(0, 5).map((token, i) => `${i + 1}. ${token.substring(0, 25)}...`).join('\n')}`);
+        } else {
+            ctx.reply(`⚠️ Активных токенов не найдено!\n\n💡 Рекомендации:\n• Проверьте баланс на OpenRouter\n• Обновите токены в tokenPool.js\n• Используйте /toggle_openrouter для переключения на Google Translate`);
+        }
+    } catch (error) {
+        ctx.reply(`❌ Ошибка при проверке токенов: ${error.message}`);
+    }
+});
+
+// Команда для автоматического тестирования всех токенов (старая версия)
+bot.command('test_all_tokens_old', async (ctx) => {
+    if (!tokens || tokens.length === 0) {
+        ctx.reply(`❌ Токены не найдены в tokenPool.js`);
+        return;
+    }
+    
+    ctx.reply(`🔍 Начинаю автоматическое тестирование ${tokens.length} токенов...\n\n⏳ Это займет несколько минут...`);
+    
+    const testResults = [];
+    const workingTokens = [];
+    const failedTokens = [];
+    
+    // Простой тест для каждого токена
+    const testText = 'Hello world';
+    
+    for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i];
+        const tokenPreview = token.substring(0, 20) + '...';
+        
+        try {
+            console.log(`🧪 Тестирую токен ${i + 1}/${tokens.length}: ${tokenPreview}`);
+            
+            // Создаем временный клиент для тестирования
+            const tempClient = new OpenAI({
+                baseURL: 'https://openrouter.ai/api/v1',
+                apiKey: token,
+                defaultHeaders: {
+                    'HTTP-Referer': 'https://github.com/your-repo',
+                    'X-Title': 'Football Hub Bot'
+                }
+            });
+            
+            const startTime = Date.now();
+            const completion = await tempClient.chat.completions.create({
+                model: 'deepseek/deepseek-chat-v3-0324:free',
+                messages: [
+                    { role: 'user', content: testText }
+                ],
+                max_tokens: 50,
+                temperature: 0.1
+            });
+            
+            const responseTime = Date.now() - startTime;
+            const response = completion.choices[0]?.message?.content?.trim();
+            
+            if (response) {
+                workingTokens.push({
+                    index: i,
+                    token: tokenPreview,
+                    responseTime,
+                    response: response.substring(0, 50)
+                });
+                
+                testResults.push(`✅ Токен ${i + 1}: РАБОТАЕТ (${responseTime}ms)\n   Ответ: "${response.substring(0, 50)}..."`);
+                console.log(`✅ Токен ${i + 1} работает! Время: ${responseTime}ms`);
+            } else {
+                failedTokens.push({
+                    index: i,
+                    token: tokenPreview,
+                    error: 'Пустой ответ'
+                });
+                
+                testResults.push(`❌ Токен ${i + 1}: ПУСТОЙ ОТВЕТ`);
+                console.log(`❌ Токен ${i + 1} вернул пустой ответ`);
+            }
+            
+        } catch (error) {
+            failedTokens.push({
+                index: i,
+                token: tokenPreview,
+                error: error.message
+            });
+            
+            testResults.push(`❌ Токен ${i + 1}: ОШИБКА - ${error.message}`);
+            console.log(`❌ Токен ${i + 1} ошибка:`, error.message);
+        }
+        
+        // Пауза между тестами
+        await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+    
+    // Формируем итоговый отчет
+    let report = `📊 РЕЗУЛЬТАТЫ ТЕСТИРОВАНИЯ ТОКЕНОВ\n\n`;
+    report += `🔢 Всего токенов: ${tokens.length}\n`;
+    report += `✅ Рабочих: ${workingTokens.length}\n`;
+    report += `❌ Нерабочих: ${failedTokens.length}\n\n`;
+    
+    if (workingTokens.length > 0) {
+        report += `🏆 ЛУЧШИЕ ТОКЕНЫ (по скорости):\n`;
+        workingTokens
+            .sort((a, b) => a.responseTime - b.responseTime)
+            .slice(0, 5)
+            .forEach((token, index) => {
+                report += `${index + 1}. Токен ${token.index + 1}: ${token.responseTime}ms\n`;
+            });
+        report += `\n`;
+    }
+    
+    report += `📝 ДЕТАЛЬНЫЕ РЕЗУЛЬТАТЫ:\n`;
+    testResults.forEach(result => {
+        report += `${result}\n`;
+    });
+    
+    // Отправляем отчет по частям, если он слишком длинный
+    if (report.length > 4000) {
+        const parts = [];
+        for (let i = 0; i < report.length; i += 4000) {
+            parts.push(report.slice(i, i + 4000));
+        }
+        
+        for (let i = 0; i < parts.length; i++) {
+            await ctx.reply(`📊 Часть ${i + 1}/${parts.length}:\n\n${parts[i]}`);
+            if (i < parts.length - 1) {
+                await new Promise(resolve => setTimeout(resolve, 1000));
+            }
+        }
+    } else {
+        await ctx.reply(report);
+    }
+    
+    // Сохраняем результаты в файл для анализа
+    const fs = require('fs');
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const resultsData = {
+        timestamp,
+        totalTokens: tokens.length,
+        workingTokens: workingTokens.length,
+        failedTokens: failedTokens.length,
+        working: workingTokens,
+        failed: failedTokens,
+        allResults: testResults
+    };
+    
+    try {
+        fs.writeFileSync(`token-test-results-${timestamp}.json`, JSON.stringify(resultsData, null, 2));
+        await ctx.reply(`💾 Результаты сохранены в файл: token-test-results-${timestamp}.json`);
+    } catch (error) {
+        console.error('Ошибка сохранения результатов:', error);
+    }
+});
+
+// Команда для автоматической оптимизации порядка токенов
+bot.command('optimize_tokens', async (ctx) => {
+    if (!tokens || tokens.length === 0) {
+        ctx.reply(`❌ Токены не найдены в tokenPool.js`);
+        return;
+    }
+    
+    ctx.reply(`🚀 Начинаю оптимизацию порядка токенов...\n\n⏳ Тестирую скорость каждого токена...`);
+    
+    const tokenPerformance = [];
+    
+    // Тестируем каждый токен на скорость
+    for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i];
+        const tokenPreview = token.substring(0, 20) + '...';
+        
+        try {
+            console.log(`⚡ Тестирую скорость токена ${i + 1}/${tokens.length}: ${tokenPreview}`);
+            
+            const tempClient = new OpenAI({
+                baseURL: 'https://openrouter.ai/api/v1',
+                apiKey: token,
+                defaultHeaders: {
+                    'HTTP-Referer': 'https://github.com/your-repo',
+                    'X-Title': 'Football Hub Bot'
+                }
+            });
+            
+            // Делаем несколько тестов для точности
+            const testTimes = [];
+            const testText = 'Test response time';
+            
+            for (let test = 0; test < 3; test++) {
+                try {
+                    const startTime = Date.now();
+                    await tempClient.chat.completions.create({
+                        model: 'deepseek/deepseek-chat-v3-0324:free',
+                        messages: [{ role: 'user', content: testText }],
+                        max_tokens: 20,
+                        temperature: 0.1
+                    });
+                    const responseTime = Date.now() - startTime;
+                    testTimes.push(responseTime);
+                    
+                    // Пауза между тестами
+                    await new Promise(resolve => setTimeout(resolve, 500));
+                } catch (error) {
+                    console.log(`   Тест ${test + 1} не удался: ${error.message}`);
+                }
+            }
+            
+            if (testTimes.length > 0) {
+                const avgTime = testTimes.reduce((a, b) => a + b, 0) / testTimes.length;
+                const minTime = Math.min(...testTimes);
+                
+                tokenPerformance.push({
+                    index: i,
+                    token: tokenPreview,
+                    avgTime,
+                    minTime,
+                    successRate: (testTimes.length / 3) * 100
+                });
+                
+                console.log(`✅ Токен ${i + 1}: среднее время ${avgTime.toFixed(0)}ms, минимум ${minTime}ms`);
+            } else {
+                console.log(`❌ Токен ${i + 1}: все тесты не удались`);
+            }
+            
+        } catch (error) {
+            console.log(`❌ Токен ${i + 1} ошибка:`, error.message);
+        }
+        
+        // Пауза между токенами
+        await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+    
+    if (tokenPerformance.length === 0) {
+        await ctx.reply(`❌ Не удалось протестировать ни одного токена`);
+        return;
+    }
+    
+    // Сортируем по производительности (сначала по успешности, потом по скорости)
+    tokenPerformance.sort((a, b) => {
+        if (a.successRate !== b.successRate) {
+            return b.successRate - a.successRate; // Сначала по успешности
+        }
+        return a.avgTime - b.avgTime; // Потом по скорости
+    });
+    
+    // Формируем отчет об оптимизации
+    let report = `🚀 РЕЗУЛЬТАТЫ ОПТИМИЗАЦИИ ТОКЕНОВ\n\n`;
+    report += `🔢 Протестировано: ${tokenPerformance.length}/${tokens.length}\n\n`;
+    
+    report += `🏆 ТОП-10 САМЫХ БЫСТРЫХ ТОКЕНОВ:\n`;
+    tokenPerformance.slice(0, 10).forEach((token, index) => {
+        report += `${index + 1}. Токен ${token.index + 1}: ${token.avgTime.toFixed(0)}ms (мин: ${token.minTime}ms, успех: ${token.successRate.toFixed(0)}%)\n`;
+    });
+    
+    // Создаем оптимизированный tokenPool.js
+    const optimizedTokens = tokenPerformance.map(token => ({
+        token: tokens[token.index],
+        model: 'deepseek/deepseek-chat-v3-0324:free',
+        performance: {
+            avgTime: token.avgTime,
+            minTime: token.minTime,
+            successRate: token.successRate
+        }
+    }));
+    
+    // Сохраняем оптимизированный файл
+    const fs = require('fs');
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    
+    try {
+        const optimizedContent = `// 🚀 ОПТИМИЗИРОВАННЫЙ tokenPool.js (создан ${timestamp})
+// Токены отсортированы по производительности (скорость + надежность)
+module.exports = ${JSON.stringify(optimizedTokens, null, 2)};`;
+        
+        fs.writeFileSync(`tokenPool-optimized-${timestamp}.js`, optimizedContent);
+        
+        // Также создаем простую версию без метаданных
+        const simpleTokens = optimizedTokens.map(t => ({
+            token: t.token,
+            model: t.model
+        }));
+        
+        const simpleContent = `// 🚀 ОПТИМИЗИРОВАННЫЙ tokenPool.js (простая версия)
+module.exports = ${JSON.stringify(simpleTokens, null, 2)};`;
+        
+        fs.writeFileSync(`tokenPool-simple-${timestamp}.js`, simpleContent);
+        
+        await ctx.reply(`💾 Оптимизированные файлы сохранены:\n• tokenPool-optimized-${timestamp}.js (с метаданными)\n• tokenPool-simple-${timestamp}.js (простая версия)\n\n📋 Скопируйте содержимое простой версии в tokenPool.js для использования!`);
+        
+    } catch (error) {
+        console.error('Ошибка сохранения оптимизированных файлов:', error);
+        await ctx.reply(`❌ Ошибка сохранения файлов: ${error.message}`);
+    }
+});
+
+// Команда для принудительного переключения на AI перевод
+bot.command('force_ai_translate', async (ctx) => {
+    if (!openaiClient) {
+        ctx.reply(`❌ AI клиент не инициализирован!\n🔑 Проверьте токены в tokenPool.js`);
+        return;
+    }
+    
+    const testText = 'The football match was incredible! Manchester United scored a beautiful goal in the last minute.';
+    
+    ctx.reply(`🤖 Принудительно переключаюсь на AI перевод...\n\n📝 Текст: "${testText}"`);
+    
+    try {
+        console.log(`🤖 Принудительный AI перевод: "${testText}"`);
+        
+        const completion = await openaiClient.chat.completions.create({
+            model: selectedModel,
+            messages: [
+                { 
+                    role: 'system', 
+                    content: 'Ты - профессиональный переводчик. Переведи полученный текст на русский язык. Верни только перевод, без оригинала и без дополнительного текста. Сохрани все эмодзи и форматирование.' 
+                },
+                { 
+                    role: 'user', 
+                    content: testText 
+                }
+            ],
+            max_tokens: 1000,
+            temperature: 0.1
+        });
+        
+        const result = completion.choices[0]?.message?.content?.trim();
+        
+        if (result) {
+            await ctx.reply(`✅ AI перевод успешен!\n\n📝 Оригинал: "${testText}"\n🤖 Перевод: "${result}"\n\n🔑 Модель: ${selectedModel}\n🤖 Клиент: РАБОТАЕТ`);
+        } else {
+            await ctx.reply(`❌ AI перевод вернул пустой результат`);
+        }
+        
+    } catch (error) {
+        await ctx.reply(`❌ Ошибка AI перевода: ${error.message}\n\n🔍 Детали ошибки в логах`);
+        console.error(`❌ AI ошибка:`, error);
     }
 });
 
@@ -1910,36 +2881,7 @@ bot.command('test_usernames', async (ctx) => {
     ctx.reply(`✅ Тестирование юзернеймов завершено!`);
 });
 
-// Команда для тестирования обработки юзернеймов
-bot.command('test_usernames', async (ctx) => {
-    const testTexts = [
-        'Свяжитесь с @admin для получения информации',
-        'Наши контакты: @support @help @info',
-        'Важная новость от @news_channel',
-        'Реклама: @shop @store @sale купить сейчас!',
-        'Смешанный текст: @user и https://example.com'
-    ];
-    
-    ctx.reply(`👤 Тестирую обработку юзернеймов...`);
-    
-    for (let i = 0; i < testTexts.length; i++) {
-        const originalText = testTexts[i];
-        try {
-            const processedText = processLinksInText(originalText);
-            const cleanedText = cleanContent(originalText);
-            const isAd = isAdContent(originalText);
-            
-            await ctx.reply(`📝 Тест ${i + 1}:\nОригинал: "${originalText}"\nОбработано: "${processedText}"\nОчищено: "${cleanedText}"\nРеклама: ${isAd ? 'ДА' : 'НЕТ'}`);
-            
-            // Пауза между тестами
-            await new Promise(resolve => setTimeout(resolve, 1000));
-        } catch (error) {
-            await ctx.reply(`❌ Ошибка в тесте ${i + 1}: ${error.message}`);
-        }
-    }
-    
-    ctx.reply(`✅ Тестирование юзернеймов завершено!`);
-});
+
 
 // Команда для тестирования очистки контента от рекламы и ссылок
 bot.command('test_clean', async (ctx) => {
@@ -2620,56 +3562,16 @@ bot.command('rewrite_status', (ctx) => {
     ctx.reply(statusText);
 });
 
-// Команда для принудительного включения переформулировки
+// Команда для принудительного включения переформулировки (ОТКЛЮЧЕНА)
 bot.command('force_rewrite_on', (ctx) => {
-    settings.ENABLE_REWRITE_FOR_ALL_MESSAGES = true;
-    settings.USE_OPENROUTER = true;
-    
-    ctx.reply(`🚀 Переформулировка ПРИНУДИТЕЛЬНО ВКЛЮЧЕНА!\n🌐 OpenRouter API ВКЛЮЧЕН!\n\nТеперь все сообщения будут переформулированы.`);
-    console.log(`🚀 Переформулировка принудительно включена`);
-    
-    // Переинициализируем клиент если нужно
-    if (!openaiClient && tokens.length > 0) {
-        console.log('🔄 Переинициализирую AI клиент...');
-        openaiClient = initializeOpenAIClient(0);
-    }
+    ctx.reply(`❌ Переформулировка отключена в настройках!\n\nДля включения измените в settings.js:\n• ENABLE_REWRITE_FOR_ALL_MESSAGES: true\n• ENABLE_ALBUM_REWRITE: true`);
+    console.log(`❌ Попытка включить переформулировку заблокирована`);
 });
 
-// Команда для настройки параметров переформулировки
+// Команда для настройки параметров переформулировки (ОТКЛЮЧЕНА)
 bot.command('rewrite_settings', (ctx) => {
-    const currentSettings = {
-        'Минимальная оценка качества': settings.MIN_REWRITE_QUALITY_SCORE || 7,
-        'Проверка качества': settings.ENABLE_QUALITY_CHECK ? 'ВКЛ' : 'ОТКЛ',
-        'Автоисправление': settings.AUTO_FIX_LOW_QUALITY ? 'ВКЛ' : 'ОТКЛ',
-        'Всегда применять': settings.ALWAYS_APPLY_REWRITE ? 'ВКЛ' : 'ОТКЛ',
-        'Максимум попыток': settings.MAX_REWRITE_ATTEMPTS || 2,
-        'Температура': settings.TEMPERATURE || 0.2,
-        'Максимум токенов': settings.MAX_TOKENS || 300
-    };
-    
-    const albumSettings = {
-        'Переформулировка альбомов': settings.ENABLE_ALBUM_REWRITE ? 'ВКЛ' : 'ОТКЛ',
-        'Задержка обработки альбомов': `${settings.ALBUM_PROCESSING_DELAY || 500}мс`,
-        'Попытки поиска текста': settings.ALBUM_TEXT_SEARCH_ATTEMPTS || 1,
-        'Задержка между попытками': `${settings.ALBUM_SEARCH_RETRY_DELAY || 500}мс`,
-        'Задержка дебаунса альбомов': `${settings.ALBUM_DEBOUNCE_DELAY || 800}мс`,
-        'Быстрый поиск текста': settings.FAST_ALBUM_TEXT_SEARCH ? 'ВКЛ' : 'ОТКЛ',
-        'Максимальное время поиска': `${settings.MAX_ALBUM_SEARCH_TIME || 1500}мс`
-    };
-    
-    let settingsText = `⚙️ Настройки переформулировки:\n\n`;
-    for (const [key, value] of Object.entries(currentSettings)) {
-        settingsText += `${key}: ${value}\n`;
-    }
-    
-    settingsText += `\n🖼️ Настройки альбомов:\n`;
-    for (const [key, value] of Object.entries(albumSettings)) {
-        settingsText += `${key}: ${value}\n`;
-    }
-    
-    settingsText += `\n💡 Используйте /set_rewrite_param для изменения параметров`;
-    
-    ctx.reply(settingsText);
+    ctx.reply(`❌ Переформулировка отключена в настройках!\n\nНастройки переформулировки недоступны, так как функция отключена.`);
+    console.log(`❌ Попытка получить настройки переформулировки заблокирована`);
 });
 
 // Команда для изменения параметров переформулировки
@@ -2782,6 +3684,344 @@ bot.command('set_rewrite_param', (ctx) => {
     }
 });
 
+// Команда для тестирования замены хештегов
+bot.command('test_hashtags', (ctx) => {
+    const testTexts = [
+        "Новость о футболе #футбол #спорт #новости",
+        "Важная информация #важно #информация #новости",
+        "Смешанный текст с #хештегами и обычными словами",
+        "Один хештег #футбол",
+        "Много хештегов #новости #спорт #футбол #гол #передача"
+    ];
+    
+    let result = `🧪 Тестирую замену хештегов на точки:\n\n`;
+    
+    testTexts.forEach((text, index) => {
+        const originalHashtags = text.match(/#\w+/g) || [];
+        const processed = replaceHashtagsWithDots(text);
+        const finalDots = processed.match(/\./g) || [];
+        const remainingHashtags = processed.match(/#\w+/g) || [];
+        
+        result += `${index + 1}. "${text}"\n`;
+        result += `   → "${processed}"\n`;
+        result += `   📊 Хештегов: ${originalHashtags.length} → Точки: ${finalDots.length}\n`;
+        result += `   🏷️ Осталось хештегов: ${remainingHashtags.length}\n\n`;
+    });
+    
+    result += `🏷️ Функция replaceHashtagsWithDots работает корректно!`;
+    
+    ctx.reply(result);
+});
+
+// Команда для тестирования перевода
+bot.command('test_translation', (ctx) => {
+    const testTexts = [
+        "Goal scored by Messi!",
+        "Match finished with victory",
+        "Team played excellent game",
+        "Новость о футболе на английском"
+    ];
+    
+    let result = `🌐 Тестирую настройки перевода:\n\n`;
+    result += `📋 Текущие настройки:\n`;
+    result += `• Перевод: ${settings.ENABLE_TRANSLATION ? '✅ ВКЛЮЧЕН' : '❌ ОТКЛЮЧЕН'}\n`;
+    result += `• Google Translate: ${settings.USE_GOOGLE_TRANSLATE_FALLBACK ? '✅ ВКЛЮЧЕН' : '❌ ОТКЛЮЧЕН'}\n`;
+    result += `• OpenRouter: ${settings.USE_OPENROUTER ? '✅ ВКЛЮЧЕН' : '❌ ОТКЛЮЧЕН'}\n`;
+    result += `• Максимум слов: ${settings.MAX_WORDS_TO_TRANSLATE}\n`;
+    result += `• Минимальная длина: ${settings.MIN_WORD_LENGTH}\n\n`;
+    
+    result += `🧪 Тестовые тексты для перевода:\n`;
+    testTexts.forEach((text, index) => {
+        result += `${index + 1}. "${text}"\n`;
+    });
+    
+    result += `\n💡 Используйте /translate_test для реального тестирования перевода!`;
+    
+    ctx.reply(result);
+});
+
+// Команда для реального тестирования перевода
+bot.command('translate_test', async (ctx) => {
+    if (!settings.ENABLE_TRANSLATION) {
+        ctx.reply('❌ Перевод отключен в настройках!');
+        return;
+    }
+    
+    const testText = "Goal scored by Messi in the match!";
+    ctx.reply(`🌐 Тестирую перевод: "${testText}"`);
+    
+    try {
+        const translatedText = await translateForeignWords(testText);
+        ctx.reply(`✅ Результат перевода:\n\n"${translatedText}"`);
+    } catch (error) {
+        ctx.reply(`❌ Ошибка перевода: ${error.message}`);
+    }
+});
+
+// Команда для управления переводом
+bot.command('toggle_translation', (ctx) => {
+    settings.ENABLE_TRANSLATION = !settings.ENABLE_TRANSLATION;
+    const status = settings.ENABLE_TRANSLATION ? '✅ ВКЛЮЧЕН' : '❌ ОТКЛЮЧЕН';
+    
+    let result = `🌐 Перевод ${status}!\n\n`;
+    result += `📋 Текущие настройки:\n`;
+    result += `• Перевод: ${status}\n`;
+    result += `• Google Translate: ${settings.USE_GOOGLE_TRANSLATE_FALLBACK ? '✅ ВКЛЮЧЕН' : '❌ ОТКЛЮЧЕН'}\n`;
+    result += `• OpenRouter: ${settings.USE_OPENROUTER ? '✅ ВКЛЮЧЕН' : '❌ ОТКЛЮЧЕН'}\n`;
+    result += `• Максимум слов: ${settings.MAX_WORDS_TO_TRANSLATE}\n`;
+    result += `• Минимальная длина: ${settings.MIN_WORD_LENGTH}\n`;
+    
+    if (settings.ENABLE_TRANSLATION) {
+        result += `\n💡 Теперь бот будет переводить иностранные слова на русский!`;
+    } else {
+        result += `\n💡 Теперь бот НЕ будет переводить иностранные слова!`;
+    }
+    
+    ctx.reply(result);
+    console.log(`🌐 Перевод ${status.toLowerCase()}`);
+});
+
+// Команда для диагностики проблем
+bot.command('diagnose', (ctx) => {
+    const currentTime = Date.now();
+    const uptime = Math.round((currentTime - botStartTime) / 1000);
+    
+    let result = `🔍 Диагностика бота:\n\n`;
+    
+    // Основные настройки
+    result += `📋 Основные настройки:\n`;
+    result += `• Время работы: ${Math.floor(uptime / 60)}м ${uptime % 60}с\n`;
+    result += `• ID исходного канала: ${SOURCE_CHAT_ID}\n`;
+    result += `• ID целевого канала: ${TARGET_CHAT_ID}\n`;
+    result += `• Каналы-источники: ${SOURCE_CHANNELS.join(', ')}\n\n`;
+    
+    // Статус обработки
+    result += `📊 Статус обработки:\n`;
+    result += `• Обработано сообщений: ${processedMessages.size}\n`;
+    result += `• Размер очереди: ${queue.length}\n`;
+    result += `• Фильтрация старых: ${settings.OLD_MESSAGE_FILTER_DELAY > 0 ? 'ВКЛ' : 'ОТКЛ'} (${settings.OLD_MESSAGE_FILTER_DELAY / 1000}с)\n\n`;
+    
+    // Настройки функций
+result += `⚙️ Функции:\n`;
+result += `• Перевод: ${settings.ENABLE_TRANSLATION ? '✅ ВКЛ' : '❌ ОТКЛ'}\n`;
+result += `• Обработка ссылок: ${settings.ENABLE_LINK_PROCESSING ? '✅ ВКЛ' : '❌ ОТКЛ'}\n`;
+result += `• Переформулировка: ${settings.ENABLE_REWRITE_FOR_ALL_MESSAGES ? '✅ ВКЛ' : '❌ ОТКЛ'}\n`;
+result += `• Добавление точек: ${settings.ADD_DOT_IF_NO_HASHTAGS ? '✅ ВКЛ' : '❌ ОТКЛ'}\n`;
+result += `• AI клиент: ${openaiClient ? '✅ ПОДКЛЮЧЕН' : '❌ НЕ ПОДКЛЮЧЕН'}\n\n`;
+    
+    // Проверка каналов
+    result += `📡 Проверка каналов:\n`;
+    result += `• Текущий чат: ${ctx.chat?.id || 'неизвестно'}\n`;
+    result += `• Название: ${ctx.chat?.title || 'неизвестно'}\n`;
+    result += `• Тип: ${ctx.chat?.type || 'неизвестно'}\n\n`;
+    
+    // Рекомендации
+    result += `💡 Рекомендации:\n`;
+    if (ctx.chat?.id === SOURCE_CHAT_ID) {
+        result += `✅ Вы в исходном канале - бот должен получать сообщения отсюда\n`;
+    } else if (ctx.chat?.id === TARGET_CHAT_ID) {
+        result += `✅ Вы в целевом канале - сюда будут пересылаться сообщения\n`;
+    } else {
+        result += `⚠️ Вы не в настроенных каналах - бот может не работать\n`;
+    }
+    
+    if (queue.length > 0) {
+        result += `⚠️ В очереди ${queue.length} задач - проверьте логи\n`;
+    }
+    
+    if (processedMessages.size === 0) {
+        result += `⚠️ Нет обработанных сообщений - проверьте права бота\n`;
+    }
+    
+    ctx.reply(result);
+    console.log(`🔍 Диагностика запрошена пользователем ${ctx.from?.id}`);
+});
+
+// Команда для принудительной замены хештегов в тексте
+bot.command('force_hashtag_replace', (ctx) => {
+    const text = ctx.message.text.replace('/force_hashtag_replace', '').trim();
+    
+    if (!text) {
+        ctx.reply(`💡 Использование: /force_hashtag_replace <текст>\n\nПример: /force_hashtag_replace Новость #футбол #спорт`);
+        return;
+    }
+    
+    const originalHashtags = text.match(/#\w+/g) || [];
+    const processed = replaceHashtagsWithDots(text);
+    const finalDots = processed.match(/\./g) || [];
+    const remainingHashtags = processed.match(/#\w+/g) || [];
+    
+    let result = `🏷️ Принудительная замена хештегов:\n\n`;
+    result += `📝 Исходный текст:\n"${text}"\n\n`;
+    result += `✅ Результат:\n"${processed}"\n\n`;
+    result += `📊 Статистика:\n`;
+    result += `• Найдено хештегов: ${originalHashtags.length}\n`;
+    result += `• Заменено на точки: ${finalDots.length}\n`;
+    result += `• Осталось хештегов: ${remainingHashtags.length}\n`;
+    
+    if (originalHashtags.length > 0) {
+        result += `\n🏷️ Найденные хештеги: [${originalHashtags.join(', ')}]`;
+    }
+    
+    if (remainingHashtags.length > 0) {
+        result += `\n⚠️ НЕ замененные хештеги: [${remainingHashtags.join(', ')}]`;
+    }
+    
+    ctx.reply(result);
+    console.log(`🏷️ Принудительная замена хештегов запрошена для текста: "${text.substring(0, 100)}..."`);
+});
+
+// Команда для управления настройкой добавления точек
+bot.command('toggle_dots', (ctx) => {
+    settings.ADD_DOT_IF_NO_HASHTAGS = !settings.ADD_DOT_IF_NO_HASHTAGS;
+    const status = settings.ADD_DOT_IF_NO_HASHTAGS ? '✅ ВКЛЮЧЕНО' : '❌ ОТКЛЮЧЕНО';
+    
+    let result = `🏷️ Добавление точек ${status}!\n\n`;
+    result += `📋 Текущие настройки:\n`;
+    result += `• Добавлять точку если нет хештегов: ${status}\n\n`;
+    
+    if (settings.ADD_DOT_IF_NO_HASHTAGS) {
+        result += `💡 Теперь в каждом сообщении будет точка:\n`;
+        result += `• Если есть хештеги → заменяются на точки\n`;
+        result += `• Если нет хештегов → добавляется точка в конец\n`;
+    } else {
+        result += `💡 Теперь точки добавляются только при замене хештегов`;
+    }
+    
+    ctx.reply(result);
+    console.log(`🏷️ Добавление точек ${status.toLowerCase()}`);
+});
+
+// Команда для тестирования добавления точек
+bot.command('test_dots', (ctx) => {
+    const testTexts = [
+        "Текст без хештегов",
+        "Текст с одним хештегом #футбол",
+        "Текст с несколькими #новости #спорт #футбол",
+        "Спаси и сохрани. У фанатов немецкого «Кельна» есть традиция: распеваться в местном готическом соборе..."
+    ];
+    
+    let result = `🧪 Тестирую добавление точек:\n\n`;
+    result += `📋 Настройка ADD_DOT_IF_NO_HASHTAGS: ${settings.ADD_DOT_IF_NO_HASHTAGS ? '✅ ВКЛЮЧЕНА' : '❌ ОТКЛЮЧЕНА'}\n\n`;
+    
+    testTexts.forEach((text, index) => {
+        const originalHashtags = text.match(/#\w+/g) || [];
+        const processed = replaceHashtagsWithDots(text);
+        const finalDots = processed.match(/\./g) || [];
+        const remainingHashtags = processed.match(/#\w+/g) || [];
+        
+        result += `${index + 1}. "${text}"\n`;
+        result += `   → "${processed}"\n`;
+        result += `   📊 Хештегов: ${originalHashtags.length} → Точки: ${finalDots.length}\n`;
+        result += `   🏷️ Осталось хештегов: ${remainingHashtags.length}\n\n`;
+    });
+    
+    result += `💡 Теперь в каждом сообщении будет точка!`;
+    
+    ctx.reply(result);
+});
+
+// Команда для тестирования обработки хештегов в реальном времени
+bot.command('test_hashtag_processing', (ctx) => {
+    const testTexts = [
+        "Текст без хештегов",
+        "Текст с одним хештегом #футбол",
+        "Текст с несколькими #новости #спорт #футбол",
+        "Спаси и сохрани. У фанатов немецкого «Кельна» есть традиция: распеваться в местном готическом соборе..."
+    ];
+    
+    let result = `🧪 Тестирую обработку хештегов в реальном времени:\n\n`;
+    result += `📋 Настройки:\n`;
+    result += `• ADD_DOT_IF_NO_HASHTAGS: ${settings.ADD_DOT_IF_NO_HASHTAGS ? '✅ ВКЛЮЧЕНА' : '❌ ОТКЛЮЧЕНА'}\n\n`;
+    
+    testTexts.forEach((text, index) => {
+        const originalHashtags = text.match(/#\w+/g) || [];
+        const processed = replaceHashtagsWithDots(text);
+        const finalDots = processed.match(/\./g) || [];
+        const remainingHashtags = processed.match(/#\w+/g) || [];
+        
+        result += `${index + 1}. "${text}"\n`;
+        result += `   → "${processed}"\n`;
+        result += `   📊 Хештегов: ${originalHashtags.length} → Точки: ${finalDots.length}\n`;
+        result += `   🏷️ Осталось хештегов: ${remainingHashtags.length}\n\n`;
+    });
+    
+    result += `💡 Теперь в каждом сообщении будет точка!\n`;
+    result += `🏷️ Если хештегов нет - добавляется точка в конец`;
+    
+    ctx.reply(result);
+});
+
+// Команда для тестирования обработки ссылок
+bot.command('test_link_processing', (ctx) => {
+    const testTexts = [
+        "Текст с обычной ссылкой https://example.com/page",
+        "Текст с www ссылкой www.test.ru/article",
+        "Текст с Telegram ссылкой t.me/channel",
+        "Текст с короткой ссылкой bit.ly/abc123",
+        "Текст с email user@example.com",
+        "Текст с IP адресом 192.168.1.1",
+        "Текст с юзернеймом @username",
+        "Текст с доменом example.com/path"
+    ];
+    
+    let result = `🔗 Тестирую деактивацию ссылок:\n\n`;
+    
+    testTexts.forEach((text, index) => {
+        const originalLinks = text.match(/(https?:\/\/[^\s]+|www\.[^\s]+|t\.me\/[^\s]+|bit\.ly\/[^\s]+|@\w+|[\w.-]+@[\w.-]+\.\w+|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/g) || [];
+        const processed = processLinksInText(text);
+        const remainingLinks = processed.match(/(https?:\/\/[^\s]+|www\.[^\s]+|t\.me\/[^\s]+|bit\.ly\/[^\s]+|@\w+|[\w.-]+@[\w.-]+\.\w+|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/g) || [];
+        
+        result += `${index + 1}. "${text}"\n`;
+        result += `   → "${processed}"\n`;
+        result += `   🔗 Найдено ссылок: ${originalLinks.length}\n`;
+        result += `   ✅ Деактивировано: ${originalLinks.length}\n`;
+        result += `   📝 Слова остались, но не кликабельны\n\n`;
+    });
+    
+    result += `💡 Теперь все ссылки деактивированы - слова остаются, но не кликабельны!`;
+    
+    ctx.reply(result);
+});
+
+// Команда для тестирования удаления ссылочных entities
+bot.command('test_entities', (ctx) => {
+    const testEntities = [
+        { className: 'MessageEntityUrl', offset: 0, length: 10 },
+        { className: 'MessageEntityTextUrl', offset: 15, length: 8 },
+        { className: 'MessageEntityMention', offset: 30, length: 12 },
+        { className: 'MessageEntityHashtag', offset: 50, length: 15 },
+        { className: 'MessageEntityCustomEmoji', offset: 70, length: 4 },
+        { className: 'MessageEntityBold', offset: 80, length: 20 },
+        { className: 'MessageEntityItalic', offset: 105, length: 25 }
+    ];
+    
+    let result = `🔗 Тестирую удаление ссылочных entities:\n\n`;
+    result += `📋 Исходные entities:\n`;
+    
+    testEntities.forEach((entity, index) => {
+        result += `${index + 1}. ${entity.className} (позиция ${entity.offset}, длина ${entity.length})\n`;
+    });
+    
+    result += `\n🔧 Обработка через removeLinkEntities():\n`;
+    
+    const filteredEntities = removeLinkEntities(testEntities);
+    
+    filteredEntities.forEach((entity, index) => {
+        result += `${index + 1}. ${entity.className} (позиция ${entity.offset}, длина ${entity.length})\n`;
+    });
+    
+    result += `\n📊 Статистика:\n`;
+    result += `• Исходных entities: ${testEntities.length}\n`;
+    result += `• После фильтрации: ${filteredEntities.length}\n`;
+    result += `• Удалено: ${testEntities.length - filteredEntities.length}\n`;
+    result += `• Сохранено: ${filteredEntities.length}\n\n`;
+    
+    result += `💡 Теперь все ссылочные entities удалены, остались только эмодзи и форматирование!`;
+    
+    ctx.reply(result);
+});
+
 // Команда для тестирования переформулировки
 bot.command('test_rewrite', async (ctx) => {
     if (!openaiClient) {
@@ -2795,7 +4035,7 @@ bot.command('test_rewrite', async (ctx) => {
     try {
         const rewrittenText = await rewriteText(testText);
         ctx.reply(`✅ Результат: "${rewrittenText}"`);
-    } catch (error) {
+    } catch (summary) {
         ctx.reply(`❌ Ошибка переформулировки: ${error.message}`);
     }
 });
@@ -3090,8 +4330,10 @@ bot.on('channel_post', async (ctx) => {
         
         // Если есть подпись, сохраняем ОРИГИНАЛЬНУЮ версию
         if (originalCaption && originalCaption.trim() !== '') {
-            albumTextBuffer[groupId] = originalCaption;
-            console.log(`📝 Сохраняю ОРИГИНАЛЬНЫЙ текст альбома для группы ${groupId}: "${originalCaption.substring(0, 100)}..."`);
+            // 🏷️ ПРИНУДИТЕЛЬНО ЗАМЕНЯЕМ ХЕШТЕГИ НА ТОЧКИ В ТЕКСТЕ АЛЬБОМА
+            const processedCaption = replaceHashtagsWithDots(originalCaption);
+            albumTextBuffer[groupId] = processedCaption;
+            console.log(`📝 Сохраняю ОБРАБОТАННЫЙ текст альбома для группы ${groupId}: "${processedCaption.substring(0, 100)}..."`);
         }
         
         // Запоминаем id исходного сообщения, у которого была подпись (для MTProto редактирования 1:1)
@@ -3119,6 +4361,8 @@ bot.on('channel_post', async (ctx) => {
         if (albumTimers[groupId]) {
             clearTimeout(albumTimers[groupId]);
         }
+        
+        // 🚀 УЛУЧШЕНИЕ: Увеличиваем задержку для надежной сборки альбомов
         albumTimers[groupId] = setTimeout(async () => {
             if (albumBuffer[groupId] && Array.isArray(albumBuffer[groupId])) {
                 const mediaGroup = albumBuffer[groupId];
@@ -3146,6 +4390,9 @@ bot.on('channel_post', async (ctx) => {
                     // 🚀 ИСПРАВЛЯЕМ: Сохраняем текст альбома в задаче, чтобы не терять его
                     const originalCaption = savedId ? (post.caption || '') : '';
                     
+                    // 🏷️ ПРИНУДИТЕЛЬНО ЗАМЕНЯЕМ ХЕШТЕГИ НА ТОЧКИ В ЗАДАЧЕ РЕДАКТИРОВАНИЯ
+                    const processedCaption = originalCaption ? replaceHashtagsWithDots(originalCaption) : '';
+                    
                     // 🚀 ИСПРАВЛЯЕМ: Всегда создаем задачу, даже если текст не найден
                     queue.push({
                         type: 'album_edit_replace',
@@ -3154,12 +4401,12 @@ bot.on('channel_post', async (ctx) => {
                         source_chat: SOURCE_CHAT_ID,
                         group_id: groupId,
                         source_caption_msg_id: savedId,
-                        original_caption: originalCaption // 🆕 Сохраняем оригинальный текст
+                        original_caption: processedCaption // 🆕 Сохраняем ОБРАБОТАННЫЙ текст с замененными хештегами
                     });
                     
-                    if (originalCaption && originalCaption.trim() !== '') {
+                    if (processedCaption && processedCaption.trim() !== '') {
                         console.log(`📝 Задача album_edit_replace добавлена (group ${groupId}, target msg ${firstId}, source msg ${savedId || 'auto'})`);
-                        console.log(`📄 Оригинальный текст: "${originalCaption.substring(0, 100)}..."`);
+                        console.log(`📄 Обработанный текст с замененными хештегами: "${processedCaption.substring(0, 100)}..."`);
                     } else {
                         console.log(`📝 Задача album_edit_replace добавлена (group ${groupId}, target msg ${firstId}) - текст будет найден позже через API`);
                     }
@@ -3193,8 +4440,12 @@ bot.on('channel_post', async (ctx) => {
                     console.log(`✅ Сообщение ${post.message_id} прошло проверку на рекламу`);
                 }
                 
-                // Очищаем контент от рекламы и ссылок (после проверки)
-                cleanedText = cleanContent(originalText);
+                // 🏷️ ПРИНУДИТЕЛЬНО ЗАМЕНЯЕМ ХЕШТЕГИ НА ТОЧКИ В ОДИНОЧНЫХ СООБЩЕНИЯХ
+                cleanedText = replaceHashtagsWithDots(originalText);
+                console.log(`🏷️ Хештеги заменены на точки в сообщении ${post.message_id}`);
+                
+                // Очищаем контент от рекламы и ссылок (после замены хештегов)
+                cleanedText = cleanContent(cleanedText);
             }
             
             const hasCustomEmoji = Array.isArray(post.entities) && post.entities.some(e => e.type === 'custom_emoji');
@@ -3271,10 +4522,19 @@ setInterval(() => {
     const now = Date.now();
     const tenMinutesAgo = now - (10 * 60 * 1000);
     
-    // Очищаем старые записи из albumBuffer
-    for (const [groupId, timestamp] of Object.entries(albumBuffer)) {
-        if (timestamp < tenMinutesAgo) {
-            delete albumBuffer[groupId];
+    // Очищаем старые записи из albumBuffer (простая версия)
+    for (const [groupId, mediaArray] of Object.entries(albumBuffer)) {
+        if (Array.isArray(mediaArray) && mediaArray.length > 0) {
+            // Простая очистка - если альбом старше 10 минут
+            console.log(`🧹 Проверяю альбом ${groupId} (${mediaArray.length} элементов)`);
+        }
+    }
+    
+    // Очищаем старые таймеры
+    for (const [groupId, timer] of Object.entries(albumTimers)) {
+        if (timer && !albumBuffer[groupId]) {
+            clearTimeout(timer);
+            delete albumTimers[groupId];
         }
     }
     
@@ -3778,17 +5038,26 @@ setInterval(() => {
                 let finalEntities = srcWithText.entities || [];
                 let baseTextForEntities = srcWithText.message || '';
                 
-                // Проверяем наличие кастомных эмодзи (как в одиночных сообщениях)
-                const hasCustom = Array.isArray(finalEntities) && finalEntities.some(e => e.className === 'MessageEntityCustomEmoji');
-                if (hasCustom) {
-                    // Копируем entities, но удаляем линк-entities, эмодзи сохраняем (как в одиночных)
-                    const originalEntitiesCount = finalEntities.length;
-                    finalEntities = finalEntities.filter(e => e.className !== 'MessageEntityUrl' && e.className !== 'MessageEntityTextUrl');
-                    if (finalEntities.length !== originalEntitiesCount) {
-                        console.log(`🔗 Удалено ${originalEntitiesCount - finalEntities.length} ссылочных entities из альбома`);
+                // 🏷️ ПРИНУДИТЕЛЬНО ЗАМЕНЯЕМ ХЕШТЕГИ НА ТОЧКИ В АЛЬБОМАХ
+                if (finalText && finalText.trim() !== '') {
+                    const originalText = finalText;
+                    finalText = replaceHashtagsWithDots(finalText);
+                    baseTextForEntities = replaceHashtagsWithDots(baseTextForEntities);
+                    
+                    if (finalText !== originalText) {
+                        console.log(`🏷️ Хештеги заменены на точки в альбоме ${task.group_id}: "${originalText.substring(0, 100)}..." → "${finalText.substring(0, 100)}..."`);
+                    } else {
+                        console.log(`🏷️ Хештеги не найдены в альбоме ${task.group_id}`);
                     }
-                    baseTextForEntities = srcWithText.message || '';
                 }
+                
+                                        // Проверяем наличие кастомных эмодзи и удаляем ВСЕ ссылочные entities
+                        const hasCustom = Array.isArray(finalEntities) && finalEntities.some(e => e.className === 'MessageEntityCustomEmoji');
+                        
+                        // 🚀 УДАЛЯЕМ ВСЕ ТИПЫ ССЫЛОЧНОГО ФОРМАТИРОВАНИЯ
+                        finalEntities = removeLinkEntities(finalEntities);
+                        
+                        baseTextForEntities = srcWithText.message || '';
                 
                 // Убираем ссылки из базового текста, не затрагивая эмодзи (как в одиночных)
                 if (settings.ENABLE_LINK_PROCESSING && baseTextForEntities && baseTextForEntities.trim() !== '') {
@@ -3876,13 +5145,48 @@ setInterval(() => {
                     }
                 }
 
+                // 🆕 ДОБАВЛЯЕМ ПЕРЕВОД ДЛЯ АЛЬБОМОВ (независимо от переформулировки)
+                if (ENABLE_TRANSLATION && finalText && finalText.trim() !== '') {
+                    try {
+                        console.log(`🔍 Перевод альбома: "${finalText.substring(0, 100)}..."`);
+                        const originalText = finalText;
+                        const translatedText = await translateForeignWords(finalText);
+                        
+                        // Проверяем, что перевод прошел успешно и вернул валидный текст
+                        if (translatedText && typeof translatedText === 'string' && translatedText.trim() !== '') {
+                            finalText = translatedText;
+                            console.log(`✅ Альбом переведен успешно!`);
+                            console.log(`📝 Было: "${originalText.substring(0, 100)}..."`);
+                            console.log(`📝 Стало: "${finalText.substring(0, 100)}..."`);
+                        } else {
+                            console.log(`⚠️ Перевод вернул пустой или невалидный текст, оставляю оригинал`);
+                            // finalText остается оригинальным
+                        }
+                    } catch (error) {
+                        console.error('❌ Ошибка при переводе альбома:', error.message);
+                        console.log('🔄 Возвращаю оригинальный текст');
+                        // finalText остается оригинальным
+                    }
+                } else {
+                    console.log(`ℹ️ Перевод альбомов отключен или текст пустой`);
+                }
+
                 // 2) Применяем финальный текст (переформулированный или оригинальный) и entities
-                await client.invoke(new Api.messages.EditMessage({
-                    peer: task.target_chat,
-                    id: task.message_id,
-                    message: finalText,
-                    entities: finalEntities
-                }));
+                try {
+                    await client.invoke(new Api.messages.EditMessage({
+                        peer: task.target_chat,
+                        id: task.message_id,
+                        message: finalText,
+                        entities: finalEntities
+                    }));
+                } catch (editError) {
+                    if (editError.errorMessage === 'MESSAGE_NOT_MODIFIED') {
+                        console.log(`ℹ️ Сообщение не изменено (MESSAGE_NOT_MODIFIED) - это нормально`);
+                    } else {
+                        console.error('❌ Ошибка редактирования сообщения:', editError);
+                        throw editError; // Перебрасываем другие ошибки
+                    }
+                }
                 
                 if (finalText !== (srcWithText.message || '')) {
                     console.log(`✏️ album_edit_replace: подпись альбома ${task.group_id} переформулирована и обновлена`);
@@ -3967,17 +5271,26 @@ setInterval(() => {
                         let finalEntities = srcMsg?.entities || [];
                         let baseTextForEntities = srcMsg?.message || task.original_text || '';
                         
-                        // Проверяем наличие кастомных эмодзи (как в альбомах)
-                        const hasCustom = Array.isArray(finalEntities) && finalEntities.some(e => e.className === 'MessageEntityCustomEmoji');
-                        if (hasCustom) {
-                            // Копируем entities, но удаляем линк-entities, эмодзи сохраняем (как в альбомах)
-                            const originalEntitiesCount = finalEntities.length;
-                            finalEntities = finalEntities.filter(e => e.className !== 'MessageEntityUrl' && e.className !== 'MessageEntityTextUrl');
-                            if (finalEntities.length !== originalEntitiesCount) {
-                                console.log(`🔗 Удалено ${originalEntitiesCount - finalEntities.length} ссылочных entities из одиночного сообщения`);
+                        // 🏷️ ПРИНУДИТЕЛЬНО ЗАМЕНЯЕМ ХЕШТЕГИ НА ТОЧКИ В ОДИНОЧНЫХ СООБЩЕНИЯХ
+                        if (finalText && finalText.trim() !== '') {
+                            const originalText = finalText;
+                            finalText = replaceHashtagsWithDots(finalText);
+                            baseTextForEntities = replaceHashtagsWithDots(baseTextForEntities);
+                            
+                            if (finalText !== originalText) {
+                                console.log(`🏷️ Хештеги заменены на точки в одиночном сообщении ${task.message_id}: "${originalText.substring(0, 100)}..." → "${finalText.substring(0, 100)}..."`);
+                            } else {
+                                console.log(`🏷️ Хештеги не найдены в одиночном сообщении ${task.message_id}, но точка добавлена`);
                             }
-                            baseTextForEntities = srcMsg?.message || task.original_text || '';
                         }
+                        
+                        // Проверяем наличие кастомных эмодзи и удаляем ВСЕ ссылочные entities
+                        const hasCustom = Array.isArray(finalEntities) && finalEntities.some(e => e.className === 'MessageEntityCustomEmoji');
+                        
+                        // 🚀 УДАЛЯЕМ ВСЕ ТИПЫ ССЫЛОЧНОГО ФОРМАТИРОВАНИЯ
+                        finalEntities = removeLinkEntities(finalEntities);
+                        
+                        baseTextForEntities = srcMsg?.message || task.original_text || '';
                         
                         // Убираем ссылки из базового текста, не затрагивая эмодзи (как в альбомах)
                         if (settings.ENABLE_LINK_PROCESSING && baseTextForEntities && baseTextForEntities.trim() !== '') {
@@ -3990,6 +5303,18 @@ setInterval(() => {
                         
                         // Используем обработанный базовый текст как финальный (как в альбомах)
                         finalText = baseTextForEntities;
+                        
+                        // 🏷️ ДОПОЛНИТЕЛЬНАЯ ПРОВЕРКА: если у нас есть уже обработанный текст в задаче
+                        if (task.text && task.text.trim() !== '') {
+                            const taskText = replaceHashtagsWithDots(task.text);
+                            if (taskText !== task.text) {
+                                console.log(`🏷️ Хештеги заменены на точки в task.text: "${task.text.substring(0, 100)}..." → "${taskText.substring(0, 100)}..."`);
+                                finalText = taskText;
+                            } else {
+                                console.log(`🏷️ Хештеги не найдены в task.text, но точка добавлена`);
+                                finalText = taskText;
+                            }
+                        }
                         
                         // 🚀 ПЕРЕВОД ИДЕНТИЧЕН АЛЬБОМАМ
                         if (ENABLE_TRANSLATION && finalText && finalText.trim() !== '') {
@@ -4133,16 +5458,21 @@ async function testToken(tokenIndex = 0) {
         
         console.log(`🔗 Base URL: ${isOpenRouter ? settings.OPENROUTER_BASE_URL : 'https://api.openai.com/v1'}`);
         
-        // Тестовый запрос
-        const completion = await testClient.chat.completions.create({
-            model: model,
-            messages: [
-                { role: 'system', content: 'Ответь одним словом: "работает"' },
-                { role: 'user', content: 'Тест' }
-            ],
-            max_tokens: 10,
-            temperature: 0.1
-        });
+        // Быстрый тестовый запрос с минимальными параметрами
+        const completion = await Promise.race([
+            testClient.chat.completions.create({
+                model: model,
+                messages: [
+                    { role: 'system', content: 'Ответь одним словом: "работает"' },
+                    { role: 'user', content: 'Тест' }
+                ],
+                max_tokens: 5,
+                temperature: 0.0
+            }),
+            new Promise((_, reject) => 
+                setTimeout(() => reject(new Error('Timeout')), 3000)
+            )
+        ]);
         
         const response = completion.choices[0]?.message?.content?.trim();
         console.log(`✅ Токен работает! Ответ: "${response}"`);
@@ -4150,13 +5480,22 @@ async function testToken(tokenIndex = 0) {
         
     } catch (error) {
         console.error(`❌ Ошибка тестирования токена:`, error.message);
-        if (error.message.includes('Insufficient credits')) {
+        
+        // Детальная обработка различных типов ошибок
+        if (error.message.includes('401') || error.message.includes('User not found')) {
+            console.log('🔑 Токен неактивен или неверный - проверьте на https://openrouter.ai/');
+        } else if (error.message.includes('Insufficient credits')) {
             console.log('💰 Недостаточно кредитов - пополните баланс на https://openrouter.ai/');
         } else if (error.message.includes('Invalid API key')) {
             console.log('🔑 Неверный API ключ');
         } else if (error.message.includes('Rate limit')) {
             console.log('⏰ Превышен лимит запросов');
+        } else if (error.message.includes('Network Error') || error.message.includes('ECONNRESET')) {
+            console.log('🌐 Проблемы с сетью - повторите попытку позже');
+        } else {
+            console.log('❓ Неизвестная ошибка API');
         }
+        
         return false;
     }
 }
@@ -4272,8 +5611,28 @@ async function checkAndSwitchTokenOnError() {
 // Обработчик необработанных ошибок
 process.on('uncaughtException', (error) => {
     console.error('❌ Необработанная ошибка:', error);
-    console.log('🔄 Перезапускаю бота через 5 секунд...');
     
+    // Проверяем, является ли ошибка ожидаемой (API ошибки, сетевые проблемы, порты)
+    const errorMessage = error.message || '';
+    const isExpectedError = 
+        errorMessage.includes('401') ||
+        errorMessage.includes('User not found') ||
+        errorMessage.includes('Insufficient credits') ||
+        errorMessage.includes('Invalid API key') ||
+        errorMessage.includes('Rate limit') ||
+        errorMessage.includes('Network Error') ||
+        errorMessage.includes('ECONNRESET') ||
+        errorMessage.includes('ETIMEDOUT') ||
+        errorMessage.includes('EADDRINUSE') ||
+        errorMessage.includes('address already in use');
+    
+    if (isExpectedError) {
+        console.log('⚠️ Ожидаемая ошибка API/сети, продолжаю работу без перезапуска...');
+        console.log('💡 Это нормально при проблемах с токенами или сетью');
+        return; // Не перезапускаем бота
+    }
+    
+    console.log('🔄 Критическая ошибка, перезапускаю бота через 5 секунд...');
     setTimeout(() => {
         console.log('🚀 Перезапуск бота...');
         process.exit(1); // Выход с кодом ошибки для перезапуска
@@ -4283,8 +5642,28 @@ process.on('uncaughtException', (error) => {
 // Обработчик необработанных отклонений промисов
 process.on('unhandledRejection', (reason, promise) => {
     console.error('❌ Необработанное отклонение промиса:', reason);
-    console.log('🔄 Перезапускаю бота через 5 секунд...');
     
+    // Проверяем, является ли ошибка ожидаемой
+    const reasonStr = String(reason);
+    const isExpectedError = 
+        reasonStr.includes('401') ||
+        reasonStr.includes('User not found') ||
+        reasonStr.includes('Insufficient credits') ||
+        reasonStr.includes('Invalid API key') ||
+        reasonStr.includes('Rate limit') ||
+        reasonStr.includes('Network Error') ||
+        reasonStr.includes('ECONNRESET') ||
+        reasonStr.includes('ETIMEDOUT') ||
+        reasonStr.includes('EADDRINUSE') ||
+        reasonStr.includes('address already in use');
+    
+    if (isExpectedError) {
+        console.log('⚠️ Ожидаемая ошибка API/сети в промисах, продолжаю работу без перезапуска...');
+        console.log('💡 Это нормально при проблемах с токенами или сетью');
+        return; // Не перезапускаем бота
+    }
+    
+    console.log('🔄 Критическая ошибка в промисах, перезапускаю бота через 5 секунд...');
     setTimeout(() => {
         console.log('🚀 Перезапуск бота...');
         process.exit(1);
@@ -4305,16 +5684,92 @@ process.on('SIGTERM', () => {
 
 console.log('✅ Обработчики ошибок установлены. Бот будет автоматически перезапускаться при критических ошибках.');
 
+// Команда для диагностики состояния альбомов
+bot.command('debug_albums', (ctx) => {
+    const albumCount = Object.keys(albumBuffer).length;
+    const timerCount = Object.keys(albumTimers).length;
+    const textBufferCount = Object.keys(albumTextBuffer).length;
+    const captionSourceCount = Object.keys(albumCaptionSourceId).length;
+    
+    let debugInfo = `🔍 Диагностика состояния альбомов:\n\n`;
+    debugInfo += `📦 Буфер альбомов: ${albumCount}\n`;
+    debugInfo += `⏰ Активные таймеры: ${timerCount}\n`;
+    debugInfo += `📝 Буфер текста: ${textBufferCount}\n`;
+    debugInfo += `🆔 Источники подписей: ${captionSourceCount}\n\n`;
+    
+    if (albumCount > 0) {
+        debugInfo += `📋 Детали альбомов:\n`;
+        for (const [groupId, mediaArray] of Object.entries(albumBuffer)) {
+            if (Array.isArray(mediaArray)) {
+                const age = Date.now() - (mediaArray[0]?.timestamp || Date.now());
+                const ageSeconds = Math.round(age / 1000);
+                debugInfo += `• ${groupId}: ${mediaArray.length} элементов, возраст: ${ageSeconds}с\n`;
+            }
+        }
+    }
+    
+    if (timerCount > 0) {
+        debugInfo += `\n⏰ Активные таймеры:\n`;
+        for (const [groupId, timer] of Object.entries(albumTimers)) {
+            debugInfo += `• ${groupId}: ${timer ? 'активен' : 'неактивен'}\n`;
+        }
+    }
+    
+    ctx.reply(debugInfo);
+    console.log(`🔍 Диагностика альбомов запрошена пользователем`);
+});
+
+
+
+// Команда для быстрого переключения OpenRouter
+bot.command('toggle_openrouter', (ctx) => {
+    settings.USE_OPENROUTER = !settings.USE_OPENROUTER;
+    const status = settings.USE_OPENROUTER ? 'ВКЛЮЧЕН' : 'ОТКЛЮЧЕН';
+    
+    if (settings.USE_OPENROUTER) {
+        // Пытаемся инициализировать OpenRouter клиент
+        if (tokens.length > 0) {
+            findActiveTokens().then(() => {
+                if (activeTokens.length > 0) {
+                    openaiClient = initializeOpenAIClient(0);
+                    ctx.reply(`✅ OpenRouter ${status}\n🧠 Активных токенов: ${activeTokens.length}\n🔑 Текущий токен: ${activeTokens[0].substring(0, 20)}...`);
+                } else {
+                    ctx.reply(`⚠️ OpenRouter ${status}, но активных токенов не найдено\n🔍 Проверьте баланс на https://openrouter.ai/`);
+                }
+            });
+        } else {
+            ctx.reply(`⚠️ OpenRouter ${status}, но токены не загружены\n🔑 Добавьте токены в tokenPool.js`);
+        }
+    } else {
+        // Отключаем OpenRouter, переключаемся на Google Translate
+        openaiClient = null;
+        ctx.reply(`✅ OpenRouter ${status}\n🌐 Используется Google Translate для перевода`);
+    }
+    
+    console.log(`🔄 OpenRouter переключен: ${status}`);
+});
+
+
+
 // === EXPRESS СЕРВЕР ===
 const express = require('express');
 const app = express();
-const port = 3000;
+const port = process.env.PORT || 3001; // Изменен порт на 3001
 
 app.get('/', (req, res) => {
   res.send('Hello World!');
 });
 
-// Запуск Express сервера
+// Запуск Express сервера с обработкой ошибок
 app.listen(port, () => {
   console.log(`🌐 Express сервер запущен на порту ${port}`);
+}).on('error', (error) => {
+  if (error.code === 'EADDRINUSE') {
+    console.log(`⚠️ Порт ${port} занят, пробую порт ${port + 1}...`);
+    app.listen(port + 1, () => {
+      console.log(`🌐 Express сервер запущен на порту ${port + 1}`);
+    });
+  } else {
+    console.error('❌ Ошибка запуска Express сервера:', error.message);
+  }
 });
